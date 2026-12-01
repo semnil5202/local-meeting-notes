@@ -618,7 +618,7 @@ function MeetingDetail({
               {liveWaiting ? '전사 대기 중' : '전사 중'}
             </span>
           )}
-          {separatingSpeakers && (
+          {status === 'ready' && separatingSpeakers && (
             <span className="meeting-status meeting-progress" role="status">
               <span className="meeting-progress-spinner" aria-hidden="true" />
               {meeting.diarization.status === 'queued'
@@ -627,8 +627,8 @@ function MeetingDetail({
               {activeStage === 'speakers' && progressSuffix}
             </span>
           )}
-          {speakersFailed && !editingTranscript && (
-            <RetryStatus title="참여자 분리" disabled={speakerBusy || busy} onRetry={onRetrySpeakers} />
+          {status === 'ready' && speakersFailed && !editingTranscript && (
+            <RetryStatus title="참여자 분리" disabled={speakerBusy} onRetry={onRetrySpeakers} />
           )}
         </div>
         <div className="detail-title-row">
