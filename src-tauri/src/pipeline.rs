@@ -7,6 +7,7 @@ use serde::Deserialize;
 use std::{
     fs::File,
     io::{self, BufRead, BufReader, Read},
+    ops::Range,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     sync::atomic::{AtomicBool, Ordering},
@@ -17,7 +18,7 @@ use tauri::{AppHandle, Manager};
 
 const ENGINES: [&str; 2] = ["ffmpeg", "whisper-cli"];
 const FINAL_TRANSCRIPT_ARGS: &[&str] = &["--max-context", "0"];
-const REPEATED_FILLER_CONTEXT: f64 = 2.0;
+const TRANSCRIPT_RETRY_CONTEXT: f64 = 2.0;
 pub(crate) type Progress<'a> = &'a (dyn Fn(u8) + Sync);
 
 #[derive(Clone, Copy)]
@@ -168,7 +169,7 @@ fn process(
             control,
         )?,
     };
-    let segments = retry_repeated_fillers(segments, duration, |start, end| {
+    let segments = retry_suspicious_transcript(segments, duration, |start, end| {
         control.check()?;
         let first = (start * rate).round() as u32;
         let last = (end * rate).round() as u32;
@@ -205,64 +206,191 @@ fn write_audio_range(
     Ok(())
 }
 
-fn repeated_filler(text: &str) -> bool {
-    let characters: Vec<_> = text
-        .chars()
-        .filter(|&character| {
-            !character.is_whitespace()
-                && !matches!(
-                    character,
-                    '~' | '～' | ',' | '.' | '…' | '!' | '?' | '-' | '—' | '·'
-                )
-        })
-        .collect();
-    for width in 1..=4 {
-        let minimum = if width == 1 { 4 } else { 3 };
-        if characters.len() < width * minimum || characters.len() % width != 0 {
-            continue;
-        }
-        let unit = &characters[..width];
-        if characters.chunks_exact(width).all(|chunk| chunk == unit) {
-            return matches!(unit, ['음'] | ['어'] | ['오'] | ['으', '음']);
-        }
-    }
-    false
+fn retry_separator(character: char) -> bool {
+    character.is_whitespace() || "~～,.，。…!?！？-–—·".contains(character)
 }
 
-fn retry_repeated_fillers(
+fn repeated_syllables(text: &str) -> Vec<Range<usize>> {
+    let mut runs = Vec::new();
+    let mut characters = text
+        .char_indices()
+        .filter(|&(_, c)| !retry_separator(c))
+        .peekable();
+    while let Some((start, syllable)) = characters.next() {
+        let mut count = 1;
+        let mut end = start + syllable.len_utf8();
+        while let Some((index, next)) = characters.next_if(|&(_, next)| next == syllable) {
+            end = index + next.len_utf8();
+            count += 1;
+        }
+        if count >= 4 && matches!(syllable, '가'..='힣') && !matches!(syllable, '네' | '예' | '응')
+        {
+            runs.push(start..end);
+        }
+    }
+    runs
+}
+
+fn repeated_murmur(text: &str) -> bool {
+    let compact: String = text.chars().filter(|&c| !retry_separator(c)).collect();
+    compact.len() >= "으음".len() * 3 && compact.trim_start_matches("으음").is_empty()
+}
+
+fn numeric_list(text: &str) -> bool {
+    let text = text.trim().trim_end_matches(['.', '。', '!', '?', '…']);
+    let mut count = 0;
+    for item in text.split([',', '，']).map(str::trim) {
+        if item.is_empty() || !item.bytes().all(|byte| byte.is_ascii_digit()) {
+            return false;
+        }
+        count += 1;
+    }
+    count >= 5
+}
+
+fn short_fragments(text: &str) -> Option<Vec<&str>> {
+    let mut parts = text.trim().split(['-', '–', '—']);
+    if parts.next() != Some("") {
+        return None;
+    }
+    parts
+        .map(|part| {
+            let part = part.trim();
+            let word = part.trim_end_matches(['?', '!', '？', '！']).trim_end();
+            (word.len() < part.len()
+                && (1..=2).contains(&word.chars().count())
+                && word.chars().all(|c| matches!(c, '가'..='힣')))
+            .then_some(word)
+        })
+        .collect()
+}
+
+fn repeated_fragment_group(segments: &[Segment]) -> usize {
+    let Some(first) = segments.first() else {
+        return 0;
+    };
+    let mut previous_end = first.start;
+    let mut seen = Vec::new();
+    let mut count = 0;
+    for (index, segment) in segments.iter().enumerate() {
+        if segment.end - first.start > 4.0 || segment.start - previous_end > 1.0 {
+            break;
+        }
+        let Some(fragments) = short_fragments(&segment.text) else {
+            break;
+        };
+        let mut repeated = false;
+        for word in fragments {
+            repeated |= seen.contains(&word);
+            seen.push(word);
+        }
+        if repeated {
+            count = index + 1;
+        }
+        previous_end = segment.end;
+    }
+    count
+}
+
+fn retry_group_len(segments: &[Segment]) -> usize {
+    let text = &segments[0].text;
+    if numeric_list(text) || repeated_murmur(text) || !repeated_syllables(text).is_empty() {
+        1
+    } else {
+        repeated_fragment_group(segments)
+    }
+}
+
+fn transcript_words(text: &str) -> String {
+    text.chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+fn has_distinct_korean_syllables(text: &str) -> bool {
+    let mut syllables = text.chars().filter(|c| matches!(c, '가'..='힣'));
+    syllables
+        .next()
+        .is_some_and(|first| syllables.any(|syllable| syllable != first))
+}
+
+fn keeps_surrounding_words(original: &str, replacement: &str) -> bool {
+    let runs = repeated_syllables(original);
+    let (Some(first), Some(last)) = (runs.first(), runs.last()) else {
+        return true;
+    };
+    let prefix = transcript_words(&original[..first.start]);
+    let suffix = transcript_words(&original[last.end..]);
+    let normalized = transcript_words(replacement);
+    let Some(mut remaining) = normalized
+        .strip_prefix(&prefix)
+        .and_then(|middle| middle.strip_suffix(&suffix))
+    else {
+        return false;
+    };
+    if remaining.is_empty() {
+        return false;
+    }
+    for pair in runs.windows(2) {
+        let words = transcript_words(&original[pair[0].end..pair[1].start]);
+        let Some((_, rest)) = remaining.split_once(&words) else {
+            return false;
+        };
+        remaining = rest;
+    }
+    true
+}
+
+fn retry_suspicious_transcript(
     segments: Vec<Segment>,
     duration: f64,
     mut transcribe: impl FnMut(f64, f64) -> Result<Vec<Segment>>,
 ) -> Vec<Segment> {
     let mut result = Vec::with_capacity(segments.len());
-    for segment in segments {
-        if !repeated_filler(&segment.text) {
-            result.push(segment);
+    let mut remaining = segments.as_slice();
+    while let Some(first) = remaining.first() {
+        let group_len = retry_group_len(remaining);
+        let (group, rest) = remaining.split_at(group_len.max(1));
+        remaining = rest;
+        if group_len == 0 {
+            result.push(first.clone());
             continue;
         }
-        let start = (segment.start - REPEATED_FILLER_CONTEXT).max(0.0);
-        let end = (segment.end + REPEATED_FILLER_CONTEXT).min(duration);
+        let candidate_start = first.start;
+        let candidate_end = group[group.len() - 1].end;
+        let start = (candidate_start - TRANSCRIPT_RETRY_CONTEXT).max(0.0);
+        let end = (candidate_end + TRANSCRIPT_RETRY_CONTEXT).min(duration);
         match transcribe(start, end) {
-            Ok(replacement) => result.extend(replacement.into_iter().filter_map(|mut part| {
-                part.start += start;
-                part.end += start;
-                let midpoint = (part.start + part.end) / 2.0;
-                if midpoint < segment.start
-                    || midpoint >= segment.end
-                    || repeated_filler(&part.text)
-                {
-                    return None;
+            Ok(mut replacement) => {
+                // Context is read for recognition, but only complete segments in the candidate can be saved.
+                for segment in &mut replacement {
+                    segment.start += start;
+                    segment.end += start;
                 }
-                // The surrounding audio provides context. Only replace the flagged interval.
-                part.start = part.start.max(segment.start);
-                part.end = part.end.min(segment.end);
-                Some(part)
-            })),
-            Err(error) => {
-                eprintln!("Could not re-transcribe a repeated filler: {error}");
-                result.push(segment);
+                replacement.retain(|part| {
+                    let midpoint = (part.start + part.end) / 2.0;
+                    midpoint >= candidate_start && midpoint < candidate_end
+                });
+                let text = replacement
+                    .iter()
+                    .map(|part| part.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if has_distinct_korean_syllables(&text)
+                    && repeated_syllables(&text).is_empty()
+                    && !repeated_murmur(&text)
+                    && replacement.iter().all(|part| {
+                        part.start >= candidate_start - 1e-6 && part.end <= candidate_end + 1e-6
+                    })
+                    && (0..replacement.len())
+                        .all(|index| retry_group_len(&replacement[index..]) == 0)
+                    && (group_len > 1 || keeps_surrounding_words(&first.text, &text))
+                {
+                    result.extend(replacement);
+                    continue;
+                }
             }
+            Err(error) => eprintln!("Could not re-transcribe suspected transcript output: {error}"),
         }
+        result.extend_from_slice(group);
     }
     for (index, segment) in result.iter_mut().enumerate() {
         segment.id = index + 1;
@@ -643,26 +771,159 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_repeated_fillers_are_retried() {
+    fn detects_syllable_and_number_runs_without_flagging_normal_numbers_or_responses() {
         for text in [
             "음~ 음~ 음~ 음~",
-            "음~음~음~음~음~음~",
             "어어어어",
             "- 오오오오오...",
             "으음 으음 으음",
+            "스 스 스 스",
+            "음음음음 다음 주에 확인할게요",
+            "이렇게 탁탁탁탁 맞춰서",
+            "1,2,3,3,4",
+            "1, 2, 3, 4, 5.",
         ] {
-            assert!(repeated_filler(text), "{text}");
+            assert_eq!(
+                retry_group_len(&[test_segment(0.0, 1.0, text)]),
+                1,
+                "{text}"
+            );
         }
         for text in [
             "음~ 음~",
             "어어어",
             "이히이히이히",
             "네~네~네~네~",
-            "음음음음 다음 주에 확인할게요",
             "확인해볼게요~ 그러면 이거 논의해봅시다~",
+            "코드 대조. 코드 대조.",
+            "1, 2, 3, 4",
+            "1 2 3 4 5",
+            "1, 2, 3, 4, 5개",
+            "예를 들어 1, 2, 3, 4, 5",
         ] {
-            assert!(!repeated_filler(text), "{text}");
+            assert_eq!(
+                retry_group_len(&[test_segment(0.0, 1.0, text)]),
+                0,
+                "{text}"
+            );
         }
+    }
+
+    fn test_segment(start: f64, end: f64, text: &str) -> Segment {
+        Segment {
+            id: 9,
+            start,
+            end,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn groups_repeated_short_fragments_within_four_seconds() {
+        let segment = test_segment;
+        for (segments, expected) in [
+            (vec![segment(0.0, 3.0, "-뭐나? - 뭐나?")], 1),
+            (
+                vec![segment(0.0, 2.0, "-지?"), segment(2.0, 4.0, "-지?")],
+                2,
+            ),
+            (
+                vec![segment(0.0, 2.0, "-지?"), segment(2.0, 4.1, "-지?")],
+                0,
+            ),
+            (
+                vec![segment(0.0, 1.0, "-지?"), segment(2.1, 3.0, "-지?")],
+                0,
+            ),
+            (vec![segment(0.0, 3.0, "-왜? - 뭐?")], 0),
+            (
+                vec![segment(0.0, 2.0, "-지? -지?"), segment(2.0, 3.0, "-왜?")],
+                1,
+            ),
+        ] {
+            assert_eq!(retry_group_len(&segments), expected);
+        }
+    }
+
+    #[test]
+    fn retries_fragment_groups_once_and_keeps_the_original_if_retry_is_empty() {
+        let segment = test_segment;
+        let mut windows = Vec::new();
+        let result = retry_suspicious_transcript(
+            vec![segment(0.5, 1.0, "-지?"), segment(1.0, 2.0, "-지?")],
+            3.0,
+            |start, end| {
+                windows.push((start, end));
+                Ok(vec![])
+            },
+        );
+        assert_eq!(windows, [(0.0, 3.0)]);
+        assert_eq!(
+            result
+                .iter()
+                .map(|part| part.text.as_str())
+                .collect::<Vec<_>>(),
+            ["-지?", "-지?"]
+        );
+    }
+
+    #[test]
+    fn applies_only_complete_retries_that_preserve_the_words_around_a_repetition() {
+        let segment = test_segment;
+        let original = "이렇게 좀 드드드드 맞춰서";
+        for (retry, expected) in [
+            (
+                segment(2.0, 3.0, "이렇게 좀 다시 맞춰서"),
+                "이렇게 좀 다시 맞춰서",
+            ),
+            (segment(2.0, 3.0, "이렇게 좀 다시 맞출게요"), original),
+            (segment(1.9, 3.0, "이렇게 좀 다시 맞춰서"), original),
+            (segment(2.0, 3.0, "이렇게 좀 드드드드 맞춰서"), original),
+        ] {
+            let result =
+                retry_suspicious_transcript(vec![segment(4.0, 6.0, original)], 10.0, |_, _| {
+                    Ok(vec![retry.clone()])
+                });
+            assert_eq!(result[0].text, expected);
+        }
+    }
+
+    #[test]
+    fn keeps_a_numeric_list_when_the_retry_is_another_list_or_has_no_korean_words() {
+        let original = "1,2,3,3,4";
+        for (retry, expected) in [
+            ("1, 2, 3, 4, 5", original),
+            ("何? また足.", original),
+            ("쓰는 편이긴 한데", "쓰는 편이긴 한데"),
+        ] {
+            let result = retry_suspicious_transcript(
+                vec![test_segment(5.0, 7.0, original)],
+                10.0,
+                |_, _| Ok(vec![test_segment(2.0, 3.0, retry)]),
+            );
+            assert_eq!(result[0].text, expected);
+        }
+    }
+
+    #[test]
+    fn ignores_neighboring_context_but_preserves_a_fragment_if_retry_is_only_a_repetition() {
+        let segment = test_segment;
+        let result =
+            retry_suspicious_transcript(vec![segment(4.0, 6.0, "-뭐? -뭐?")], 10.0, |_, _| {
+                Ok(vec![segment(2.0, 3.0, "뭐?"), segment(3.0, 4.0, "뭐?")])
+            });
+        assert_eq!(result[0].text, "-뭐? -뭐?");
+
+        let result =
+            retry_suspicious_transcript(vec![segment(4.0, 6.0, "1,2,3,4,5")], 10.0, |_, _| {
+                Ok(vec![
+                    segment(0.0, 2.5, "앞 문장"),
+                    segment(2.5, 3.5, "쓰는 편이긴 한데"),
+                    segment(3.5, 6.0, "다음 문장"),
+                ])
+            });
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].text, "쓰는 편이긴 한데");
     }
 
     #[test]
@@ -673,7 +934,7 @@ mod tests {
             end,
             text: text.into(),
         };
-        let result = retry_repeated_fillers(
+        let result = retry_suspicious_transcript(
             vec![
                 segment(2.0, 3.0, "앞 문장"),
                 segment(4.0, 6.0, "음음음음"),
@@ -686,7 +947,7 @@ mod tests {
             |start, end| match (start, end) {
                 (2.0, 8.0) => Ok(vec![
                     segment(0.0, 1.0, "앞 문장"),
-                    segment(1.9, 3.0, "다시 확인"),
+                    segment(2.0, 3.0, "다시 확인"),
                     segment(5.0, 6.0, "네"),
                 ]),
                 (7.0, 12.0) => Ok(vec![segment(2.0, 3.0, "오오오오")]),
@@ -704,7 +965,9 @@ mod tests {
                 (1, 2.0, 3.0, "앞 문장"),
                 (2, 4.0, 5.0, "다시 확인"),
                 (3, 7.0, 8.0, "네"),
-                (4, 13.0, 14.0, "음음음음"),
+                (4, 9.0, 10.0, "오오오오"),
+                (5, 11.0, 12.0, "어어어어"),
+                (6, 13.0, 14.0, "음음음음"),
             ]
         );
     }
