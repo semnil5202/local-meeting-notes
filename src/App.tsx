@@ -67,13 +67,13 @@ function MeetingListStatus({ meeting, recording }: { meeting: Meeting; recording
   } else return null;
 
   return (
-    <> <span className="meeting-list-status" title={label}>
+    <span className="meeting-list-status" title={label}>
       <span aria-hidden="true">·</span>
       {isRecording
         ? <span className="meeting-recording-dot" aria-hidden="true" />
         : <MeetingProgressSpinner size={8} />}
       <span className="sr-only">{label}</span>
-    </span></>
+    </span>
   );
 }
 
@@ -301,10 +301,10 @@ export default function App() {
                   }}>
                   <span className="meeting-item-text">
                     <strong>{entry.title}</strong>
-                    <small>
-                      {dateLabel.format(entry.createdAt)}
+                    <small className="meeting-item-meta">
+                      <span>{dateLabel.format(entry.createdAt)}</span>
                       {(entry.duration > 0 || entry.status === 'recording') && (
-                        <> <span className="meeting-duration">· <time>{clock(entry.duration)}</time></span></>
+                        <span className="meeting-duration">· <time>{clock(entry.duration)}</time></span>
                       )}
                       <MeetingListStatus meeting={entry} recording={recording} />
                     </small>

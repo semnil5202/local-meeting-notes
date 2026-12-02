@@ -67,8 +67,9 @@ svg { flex: none; }
 .meeting-item:focus-visible { outline-offset: -2px; }
 .meeting-item-text { flex: 1; min-width: 0; display: grid; gap: 4px; }
 .meeting-item-text strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; font-weight: 650; }
-.meeting-item-text small, .list-empty { color: var(--muted); font-size: 11px; }
-.meeting-list-status { display: inline-flex; align-items: center; gap: 4px; vertical-align: middle; }
+.meeting-item-meta, .list-empty { color: var(--muted); font-size: 11px; }
+.meeting-item-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 3px; }
+.meeting-list-status { display: inline-flex; align-items: center; gap: 4px; }
 .meeting-list-status .meeting-progress-spinner { color: var(--primary-ink); }
 .meeting-recording-dot { width: 8px; height: 8px; border-radius: 50%; background: #c34b5b; animation: meeting-recording-pulse 1.6s ease-in-out infinite; }
 @keyframes meeting-recording-pulse { 50% { opacity: .4; } }
