@@ -52,6 +52,31 @@ function clock(seconds: number) {
     : two(minutes) + ':' + two(whole % 60);
 }
 
+function MeetingProgressSpinner({ size = 11 }: { size?: number }) {
+  return <span className="meeting-progress-spinner" style={{ width: size, height: size }} aria-hidden="true" />;
+}
+
+function MeetingListStatus({ meeting, recording }: { meeting: Meeting; recording: boolean }) {
+  const { status, diarization } = meeting;
+  const isRecording = status === 'recording' && recording;
+  let label: string;
+  if (isRecording) label = statusLabels.recording;
+  else if (status === 'queued' || status === 'transcribing') label = statusLabels[status];
+  else if (status === 'ready' && speakersBusy(diarization)) {
+    label = diarization.status === 'queued' ? '참여자 분리 대기 중' : '참여자 분리 중';
+  } else return null;
+
+  return (
+    <> <span className="meeting-list-status" title={label}>
+      <span aria-hidden="true">·</span>
+      {isRecording
+        ? <span className="meeting-recording-dot" aria-hidden="true" />
+        : <MeetingProgressSpinner size={8} />}
+      <span className="sr-only">{label}</span>
+    </span></>
+  );
+}
+
 function RetryStatus({ title, disabled, onRetry }: {
   title: string;
   disabled: boolean;
@@ -281,9 +306,7 @@ export default function App() {
                       {(entry.duration > 0 || entry.status === 'recording') && (
                         <> <span className="meeting-duration">· <time>{clock(entry.duration)}</time></span></>
                       )}
-                      {entry.status === 'recording' && recording && (
-                        <> · <span className="meeting-recording-status">{statusLabels.recording}</span></>
-                      )}
+                      <MeetingListStatus meeting={entry} recording={recording} />
                     </small>
                   </span>
                 </button>
@@ -603,7 +626,7 @@ function MeetingDetail({
           <span>{dateLabel.format(meeting.createdAt)}</span>
           {busy && (
             <span className="meeting-status meeting-progress" role="status">
-              <span className="meeting-progress-spinner" aria-hidden="true" />
+              <MeetingProgressSpinner />
               {statusLabels[status]}
               {activeStage === 'transcript' && progressSuffix}
             </span>
@@ -614,13 +637,13 @@ function MeetingDetail({
           )}
           {(liveWaiting || liveTranscribing) && (
             <span className="meeting-status meeting-progress" role="status">
-              <span className="meeting-progress-spinner" aria-hidden="true" />
+              <MeetingProgressSpinner />
               {liveWaiting ? '전사 대기 중' : '전사 중'}
             </span>
           )}
           {status === 'ready' && separatingSpeakers && (
             <span className="meeting-status meeting-progress" role="status">
-              <span className="meeting-progress-spinner" aria-hidden="true" />
+              <MeetingProgressSpinner />
               {meeting.diarization.status === 'queued'
                 ? '참여자 분리 대기 중 - 다른 회의의 참여자 분리가 끝나면 시작합니다.'
                 : '참여자 분리 중'}
