@@ -18,6 +18,17 @@ use tauri::{AppHandle, Manager};
 
 const ENGINES: [&str; 2] = ["ffmpeg", "whisper-cli"];
 const FINAL_TRANSCRIPT_ARGS: &[&str] = &["--max-context", "0"];
+const VAD_MODEL: &str = "ggml-silero-v6.2.0.bin";
+const FINAL_VAD_ARGS: &[&str] = &[
+    "--vad-threshold",
+    "0.3875",
+    "--vad-min-speech-duration-ms",
+    "160",
+    "--vad-min-silence-duration-ms",
+    "185",
+    "--vad-speech-pad-ms",
+    "155",
+];
 const TRANSCRIPT_RETRY_CONTEXT: f64 = 2.0;
 pub(crate) type Progress<'a> = &'a (dyn Fn(u8) + Sync);
 
@@ -121,10 +132,12 @@ fn process(
     normalize_audio(engine_path("ffmpeg"), &meeting.original, &wav, control)?;
 
     let executable = engine_path("whisper-cli");
+    let vad_model = engine_path(VAD_MODEL);
     let mut audio = hound::WavReader::open(&wav)?;
     let rate = f64::from(audio.spec().sample_rate);
     let duration = f64::from(audio.duration()) / rate;
-    let reused = if preview.model.as_ref() == Some(&models.whisper) {
+    // The final VAD pass needs the full recording to preserve its speech boundaries.
+    let reused = if vad_model.is_none() && preview.model.as_ref() == Some(&models.whisper) {
         merge_preview(preview.parts, duration, |start, end| {
             control.check()?;
             let first = (start * rate).round() as u32;
@@ -140,6 +153,7 @@ fn process(
                 models,
                 &gap,
                 &output,
+                None,
                 JobControl {
                     progress: Some(&|percent| {
                         if let Some(progress) = control.progress {
@@ -166,6 +180,7 @@ fn process(
             models,
             &wav,
             &work.path().join("transcript"),
+            vad_model.as_deref(),
             control,
         )?,
     };
@@ -181,6 +196,7 @@ fn process(
             models,
             &clip,
             &output,
+            None,
             JobControl {
                 progress: None,
                 ..control
@@ -529,6 +545,7 @@ pub fn transcribe_preview(
         models,
         &wav,
         &work.path().join("transcript"),
+        None,
         control,
     )?;
     for segment in &mut segments {
@@ -547,6 +564,7 @@ fn transcribe_wav(
     models: &Models,
     wav: &Path,
     output: &Path,
+    vad_model: Option<&Path>,
     control: JobControl<'_>,
 ) -> Result<Vec<Segment>> {
     let audio = hound::WavReader::open(wav)?;
@@ -562,6 +580,12 @@ fn transcribe_wav(
         .args(["-l", "ko", "-oj", "-of"])
         .arg(output)
         .args(FINAL_TRANSCRIPT_ARGS);
+    if let Some(vad_model) = vad_model {
+        whisper
+            .args(["--vad", "--vad-model"])
+            .arg(vad_model)
+            .args(FINAL_VAD_ARGS);
+    }
     if control.progress.is_some() {
         whisper.arg("--print-progress");
     }
@@ -1132,19 +1156,32 @@ mod tests {
             .iter()
             .all(|segment| segment.start >= 5.0 && segment.end <= 10.0));
         let meeting = store.import_audio(&audio, "queued")?;
+        assert!(engines.join(VAD_MODEL).is_file());
+        let preview_start = preview.start;
         process(
-            |name| ENGINES.contains(&name).then(|| engines.join(name)),
+            |name| (ENGINES.contains(&name) || name == VAD_MODEL).then(|| engines.join(name)),
             &store,
             &meeting,
             &models,
             false,
-            PreviewTranscript::default(),
+            PreviewTranscript {
+                model: Some(models.whisper.clone()),
+                parts: vec![PreviewPart {
+                    segments: vec![test_segment(5.0, 6.0, "임시 전사 표식")],
+                    ..preview
+                }],
+            },
             control,
         )?;
         let result = store.list()?.remove(0);
         assert_eq!(result.status, "ready");
         assert!(result.duration > 0.0);
         assert!(!result.segments.is_empty());
+        assert!(result.segments[0].start < preview_start);
+        assert!(result
+            .segments
+            .iter()
+            .all(|segment| segment.text != "임시 전사 표식"));
         println!(
             "Audio duration: {:.1}s; {} segments",
             result.duration,

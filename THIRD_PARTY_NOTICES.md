@@ -15,6 +15,7 @@ Sotes의 [MIT 라이선스](LICENSE)는 프로젝트 자체 코드, 문서, 자�
 | 로컬 파일 | 출처 및 라이선스 | 변환 및 배포 확인 |
 | --- | --- | --- |
 | `ggml-large-v3-turbo-q5_0.bin` | [OpenAI Whisper Large V3 Turbo](https://github.com/openai/whisper) · MIT. [whisper.cpp 배포본](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-large-v3-turbo-q5_0.bin) · MIT | whisper.cpp의 GGML 변환 및 Q5_0 양자화 버전. 로컬 팩과 원본 배포 페이지의 SHA-256이 일치합니다. |
+| `ggml-silero-v6.2.0.bin` | [Silero VAD 라이선스](https://github.com/snakers4/silero-vad/blob/master/LICENSE) · MIT · Copyright (c) 2020-present Silero Team. [whisper.cpp GGML 배포본](https://huggingface.co/ggml-org/whisper-vad/commit/9ffd54a1e1ee413ddf265af9913beaf518d1639b) · MIT | 확정 전사의 발화 구간을 감지합니다. 준비 및 번들 빌드에서 파일의 SHA-256을 검증합니다. |
 | `segmentation.onnx` | [pyannote segmentation 3.0](https://huggingface.co/pyannote/segmentation-3.0) · MIT · Copyright (c) 2022 CNRS. [Sherpa ONNX 배포판](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-segmentation-models) | 로컬 팩은 Sherpa 아카이브의 `model.onnx`와 일치합니다. 배포할 때 아카이브의 MIT 전문과 저작권 고지를 포함합니다. |
 | `embedding.onnx` | [ModelScope 3D-Speaker ERes2Net Base 원본 가중치](https://www.modelscope.cn/models/iic/speech_eres2net_base_sv_zh-cn_3dspeaker_16k) · Apache-2.0. [원본 가중치에 대한 관리자의 확인](https://github.com/modelscope/3D-Speaker/issues/268) | [Sherpa 변환 ONNX](https://huggingface.co/csukuangfj/speaker-embedding-models/blob/main/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx)와 로컬 팩의 SHA-256이 일치합니다. 이 ONNX의 변환에 사용한 원본 체크포인트 리비전과 변환본에 적용되는 별도 고지는 확인이 남아 있습니다. 모델을 동봉하기 전에 출처를 확인하거나, 라이선스가 확인된 체크포인트에서 공식 도구로 직접 변환하고 기록합니다. |
 

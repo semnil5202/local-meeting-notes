@@ -14,9 +14,11 @@ npm ci
 - `whisper-cli`
 - `sherpa-onnx-offline-speaker-diarization`
 
+같은 폴더에 [Silero VAD v6.2.0의 GGML 모델](https://huggingface.co/ggml-org/whisper-vad/blob/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin)인 `ggml-silero-v6.2.0.bin`도 준비합니다. [전사·참여자 분리 설정과 검증 이력](transcription-and-diarization.md)에 적용 범위와 비교 결과를 기록합니다.
+
 macOS 15.0 대상 번들에는 시스템 라이브러리만 사용하는 arm64 엔진이 필요합니다. Whisper에는 `CMAKE_OSX_DEPLOYMENT_TARGET=15.0`, `GGML_NATIVE=OFF`, `BUILD_SHARED_LIBS=OFF`, `GGML_METAL=ON`, `GGML_METAL_EMBED_LIBRARY=ON`을 지정합니다. FFmpeg의 컴파일·링크에는 `-mmacosx-version-min=15.0`을 적용하고 M4A·MP3·WAV 입력과 PCM WAV 출력을 활성화합니다. Sherpa는 공식 릴리스의 macOS arm64 정적 빌드를 사용할 수 있습니다. [Sherpa ONNX 공식 릴리스](https://github.com/k2-fsa/sherpa-onnx/releases)
 
-준비한 엔진 폴더의 절대 경로를 지정합니다. 이 명령은 엔진의 아키텍처, 최소 macOS 버전, 동적 라이브러리 의존성을 확인해 `src-tauri/runtime/`에 복사합니다.
+준비한 엔진 폴더의 절대 경로를 지정합니다. 이 명령은 엔진의 아키텍처, 최소 macOS 버전, 동적 라이브러리 의존성과 VAD 모델의 SHA-256을 확인해 `src-tauri/runtime/`에 복사합니다.
 
 ```sh
 npm run prepare:runtime -- "/absolute/path/to/engines"

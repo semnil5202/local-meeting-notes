@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { copyFile, chmod, mkdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,9 +10,15 @@ if (!input) throw new Error('사용법: npm run prepare:runtime -- <엔진 파�
 const destination = fileURLToPath(new URL('../src-tauri/runtime/', import.meta.url));
 const source = input === '--check' ? destination : input;
 const names = ['ffmpeg', 'whisper-cli', 'sherpa-onnx-offline-speaker-diarization'];
+const vadModel = 'ggml-silero-v6.2.0.bin';
+const vadModelSha256 = '2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987';
 const configUrl = new URL('../src-tauri/tauri.conf.json', import.meta.url);
 const config = JSON.parse(await readFile(configUrl, 'utf8'));
 const minimumMacOS = config.bundle.macOS.minimumSystemVersion;
+const vadBytes = await readFile(join(source, vadModel));
+if (createHash('sha256').update(vadBytes).digest('hex') !== vadModelSha256) {
+  throw new Error(`${vadModel}의 SHA-256 체크섬이 일치하지 않습니다.`);
+}
 
 function isNewerVersion(version, target) {
   const components = version.split('.').map(Number);
@@ -49,4 +56,5 @@ if (input !== '--check') {
     await copyFile(join(source, name), target);
     await chmod(target, 0o755);
   }
+  await copyFile(join(source, vadModel), join(destination, vadModel));
 }
