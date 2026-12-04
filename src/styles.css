@@ -95,7 +95,7 @@ svg { flex: none; }
 .settings-section h2 { font-size: 16px; }
 .settings-section p { font-size: 13px; color: var(--muted); }
 .settings-checkbox { display: flex; align-items: center; gap: 8px; width: fit-content; min-height: 24px; font-size: 13px; cursor: pointer; }
-.settings-checkbox input { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--primary); }
+.settings-checkbox input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--primary); }
 .settings-section textarea { width: 100%; resize: vertical; padding: 10px 12px; font: inherit; font-size: 13px; line-height: 1.55; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
 .settings-section textarea:focus-visible { outline: 2px solid var(--primary-ink); }
 .settings-form-actions, .delete-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
