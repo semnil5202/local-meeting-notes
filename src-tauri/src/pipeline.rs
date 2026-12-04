@@ -5,6 +5,7 @@ use crate::{
 };
 use serde::Deserialize;
 use std::{
+    ffi::OsStr,
     fs::File,
     io::{self, BufRead, BufReader, Read},
     ops::Range,
@@ -18,8 +19,11 @@ use tauri::{AppHandle, Manager};
 
 const ENGINES: [&str; 2] = ["ffmpeg", "whisper-cli"];
 const FINAL_TRANSCRIPT_ARGS: &[&str] = &["--max-context", "0"];
+const VAD_ENGINE: &str = "whisper-vad-speech-segments";
 const VAD_MODEL: &str = "ggml-silero-v6.2.0.bin";
-const FINAL_VAD_ARGS: &[&str] = &[
+const FINAL_AUDIO_FILTER: &str =
+    "volume=9dB,alimiter=limit=0.89:attack=5:release=70:level=0:latency=1";
+const VAD_ARGS: &[&str] = &[
     "--vad-threshold",
     "0.3875",
     "--vad-min-speech-duration-ms",
@@ -129,7 +133,8 @@ fn process(
 
     let work = tempfile::tempdir()?;
     let wav = work.path().join("audio.wav");
-    normalize_audio(engine_path("ffmpeg"), &meeting.original, &wav, control)?;
+    let ffmpeg = engine_path("ffmpeg");
+    normalize_audio(ffmpeg.clone(), &meeting.original, &wav, control)?;
 
     let executable = engine_path("whisper-cli");
     let vad_model = engine_path(VAD_MODEL);
@@ -173,12 +178,29 @@ fn process(
         None
     };
     control.check()?;
+    let transcription_wav = if vad_model.is_some() {
+        let boosted = work.path().join("transcription-audio.wav");
+        convert_audio(
+            ffmpeg,
+            wav.as_os_str(),
+            &boosted,
+            Some(FINAL_AUDIO_FILTER),
+            control,
+        )?;
+        let prepared = hound::WavReader::open(&boosted)?;
+        if prepared.spec() != audio.spec() || prepared.duration() != audio.duration() {
+            return Err("전사용 음량 보정 후 오디오의 시간 정보가 달라졌습니다.".into());
+        }
+        boosted
+    } else {
+        wav
+    };
     let segments = match reused {
         Some(segments) => segments,
         None => transcribe_wav(
             executable.clone(),
             models,
-            &wav,
+            &transcription_wav,
             &work.path().join("transcript"),
             vad_model.as_deref(),
             control,
@@ -548,6 +570,18 @@ pub fn transcribe_preview(
         None,
         control,
     )?;
+    if segments
+        .iter()
+        .any(|segment| suspicious_preview(&segment.text))
+    {
+        if let (Some(executable), Some(model)) = (engine_path(VAD_ENGINE), engine_path(VAD_MODEL)) {
+            match preview_speech(executable, &model, &wav, control) {
+                Ok(speech) => filter_preview(&mut segments, &speech),
+                Err(error) => eprintln!("Could not check preview speech: {error}"),
+            }
+        }
+    }
+    control.check()?;
     for segment in &mut segments {
         segment.start += start;
         segment.end = (segment.end + start).min(end);
@@ -557,6 +591,79 @@ pub fn transcribe_preview(
         end,
         segments,
     })
+}
+
+fn suspicious_preview(text: &str) -> bool {
+    let compact: String = text.chars().filter(|c| c.is_alphanumeric()).collect();
+    compact == "감사합니다"
+        || compact.contains("다음영상에서만나요")
+        || compact.contains("시청해주셔서감사합니다")
+        || compact.starts_with("한글자막")
+        || repeated_murmur(text)
+        || !repeated_syllables(text).is_empty()
+        || ["네", "예", "응"]
+            .into_iter()
+            .any(|ack| compact.len() >= 4 * ack.len() && compact.trim_start_matches(ack).is_empty())
+}
+
+fn filter_preview(segments: &mut Vec<Segment>, speech: &[Range<f64>]) {
+    const TIMESTAMP_TOLERANCE: f64 = 0.2;
+    segments.retain(|segment| {
+        !suspicious_preview(&segment.text)
+            || speech.iter().any(|range| {
+                range.start < segment.end + TIMESTAMP_TOLERANCE
+                    && segment.start - TIMESTAMP_TOLERANCE < range.end
+            })
+    });
+}
+
+fn preview_speech(
+    executable: PathBuf,
+    model: &Path,
+    wav: &Path,
+    control: JobControl<'_>,
+) -> Result<Vec<Range<f64>>> {
+    let mut vad = command(Some(executable), VAD_ENGINE)?;
+    vad.arg("-f")
+        .arg(wav)
+        .arg("--vad-model")
+        .arg(model)
+        .arg("--no-prints")
+        .args(VAD_ARGS);
+    let output = run_inference(&mut vad, "임시 전사 발화 확인", &[], control)?;
+    parse_preview_speech(std::str::from_utf8(&output)?)
+}
+
+fn parse_preview_speech(output: &str) -> Result<Vec<Range<f64>>> {
+    let mut lines = output
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let count = lines
+        .next()
+        .and_then(|line| line.strip_prefix("Detected "))
+        .and_then(|line| line.strip_suffix(" speech segments:"))
+        .ok_or("발화 확인 결과 헤더를 읽을 수 없습니다.")?
+        .parse::<usize>()?;
+    let mut speech = Vec::new();
+    for line in lines {
+        let (_, range) = line
+            .split_once(": start = ")
+            .ok_or("발화 확인 결과를 읽을 수 없습니다.")?;
+        let (start, end) = range
+            .split_once(", end = ")
+            .ok_or("발화 확인 시간 구간을 읽을 수 없습니다.")?;
+        let start = start.parse::<f64>()? / 100.0;
+        let end = end.parse::<f64>()? / 100.0;
+        if !start.is_finite() || !end.is_finite() || start < 0.0 || end <= start {
+            return Err("발화 확인 시간 구간이 잘못되었습니다.".into());
+        }
+        speech.push(start..end);
+    }
+    if speech.len() != count {
+        return Err("발화 확인 구간 수가 결과와 일치하지 않습니다.".into());
+    }
+    Ok(speech)
 }
 
 fn transcribe_wav(
@@ -584,7 +691,7 @@ fn transcribe_wav(
         whisper
             .args(["--vad", "--vad-model"])
             .arg(vad_model)
-            .args(FINAL_VAD_ARGS);
+            .args(VAD_ARGS);
     }
     if control.progress.is_some() {
         whisper.arg("--print-progress");
@@ -599,6 +706,16 @@ pub(crate) fn normalize_audio(
     wav: &Path,
     control: JobControl<'_>,
 ) -> Result<()> {
+    convert_audio(path, original.as_ref(), wav, None, control)
+}
+
+fn convert_audio(
+    path: Option<PathBuf>,
+    original: &OsStr,
+    wav: &Path,
+    filter: Option<&str>,
+    control: JobControl<'_>,
+) -> Result<()> {
     let mut ffmpeg = command(path, "ffmpeg")?;
     ffmpeg
         .args([
@@ -611,21 +728,20 @@ pub(crate) fn normalize_audio(
             "-i",
         ])
         .arg(original)
-        .args([
-            "-map",
-            "0:a:0",
-            "-vn",
-            "-ac",
-            "1",
-            "-ar",
-            "16000",
-            "-c:a",
-            "pcm_s16le",
-        ])
+        .args(["-map", "0:a:0"]);
+    if let Some(filter) = filter {
+        ffmpeg.args(["-af", filter]);
+    }
+    ffmpeg
+        .args(["-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"])
         .arg(wav);
     run_inference(
         &mut ffmpeg,
-        "오디오 변환",
+        if filter.is_some() {
+            "전사용 음량 보정"
+        } else {
+            "오디오 변환"
+        },
         &[],
         JobControl {
             progress: None,
@@ -793,6 +909,28 @@ fn read_transcript(path: &Path, duration: f64) -> Result<Vec<Segment>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_hides_suspicious_text_only_without_nearby_speech() -> Result<()> {
+        let speech = parse_preview_speech(
+            "\nDetected 1 speech segments:\nSpeech segment 0: start = 210.00, end = 250.00\n",
+        )?;
+        let mut segments = vec![
+            test_segment(0.0, 0.4, "다음 영상에서 만나요."),
+            test_segment(0.5, 0.9, "네, 네, 네, 네."),
+            test_segment(1.0, 1.4, "네."),
+            test_segment(1.4, 1.8, "일반 발언"),
+            test_segment(1.8, 2.0, "감사합니다."),
+        ];
+        filter_preview(&mut segments, &speech);
+        assert_eq!(
+            segments.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(),
+            ["네.", "일반 발언", "감사합니다."]
+        );
+        assert!(parse_preview_speech("Detected 0 speech segments:")?.is_empty());
+        assert!(parse_preview_speech("Detected 1 speech segments:").is_err());
+        Ok(())
+    }
 
     #[test]
     fn detects_syllable_and_number_runs_without_flagging_normal_numbers_or_responses() {
@@ -1115,7 +1253,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires FFmpeg, Whisper Turbo and a Korean audio fixture"]
+    #[ignore = "requires FFmpeg, Whisper Turbo, Silero VAD and a Korean audio fixture"]
     fn processes_audio_offline() -> Result<()> {
         let scratch = tempfile::tempdir()?;
         let store = Store::new(scratch.path().join("app-data"))?;
@@ -1136,6 +1274,33 @@ mod tests {
             &wav,
             control,
         )?;
+        let detected = preview_speech(
+            engines.join(VAD_ENGINE),
+            &engines.join(VAD_MODEL),
+            &wav,
+            control,
+        )?;
+        assert!(!detected.is_empty());
+        let adjusted = scratch.path().join("adjusted.wav");
+        convert_audio(
+            Some(engines.join("ffmpeg")),
+            wav.as_os_str(),
+            &adjusted,
+            Some(FINAL_AUDIO_FILTER),
+            control,
+        )?;
+        let mut before = hound::WavReader::open(&wav)?;
+        let mut after = hound::WavReader::open(&adjusted)?;
+        assert_eq!(before.spec(), after.spec());
+        assert_eq!(before.duration(), after.duration());
+        let before = before.samples::<i16>().collect::<hound::Result<Vec<_>>>()?;
+        let after = after.samples::<i16>().collect::<hound::Result<Vec<_>>>()?;
+        assert!(after.iter().any(|sample| *sample != 0));
+        assert!(after.iter().all(|sample| sample.unsigned_abs() <= 29165));
+        assert!(after
+            .iter()
+            .zip(&before)
+            .any(|(adjusted, original)| adjusted.unsigned_abs() > original.unsigned_abs()));
         let samples = hound::WavReader::open(wav)?
             .samples::<i16>()
             .take(5 * 16000)

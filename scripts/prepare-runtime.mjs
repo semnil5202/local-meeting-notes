@@ -9,7 +9,7 @@ if (!input) throw new Error('사용법: npm run prepare:runtime -- <엔진 파�
 
 const destination = fileURLToPath(new URL('../src-tauri/runtime/', import.meta.url));
 const source = input === '--check' ? destination : input;
-const names = ['ffmpeg', 'whisper-cli', 'sherpa-onnx-offline-speaker-diarization'];
+const names = ['ffmpeg', 'whisper-cli', 'whisper-vad-speech-segments', 'sherpa-onnx-offline-speaker-diarization'];
 const vadModel = 'ggml-silero-v6.2.0.bin';
 const vadModelSha256 = '2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987';
 const configUrl = new URL('../src-tauri/tauri.conf.json', import.meta.url);
@@ -47,6 +47,13 @@ for (const name of names) {
     const library = line.trim();
     return library && !library.startsWith('/usr/lib/') && !library.startsWith('/System/Library/');
   })) throw new Error(name + '에 별도 동적 라이브러리 의존성이 있습니다. 독립 실행 빌드를 사용하세요.');
+}
+
+const filters = execFileSync(join(source, 'ffmpeg'), ['-hide_banner', '-filters'], { encoding: 'utf8' });
+for (const name of ['volume', 'alimiter']) {
+  if (!new RegExp(`^\\s*[.A-Z]+\\s+${name}\\s+A->A\\s`, 'm').test(filters)) {
+    throw new Error(`전사용 음량 보정에 필요한 FFmpeg ${name} 필터가 없습니다.`);
+  }
 }
 
 if (input !== '--check') {

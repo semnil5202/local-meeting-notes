@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { convertFileSrc, invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
@@ -108,6 +108,7 @@ export default function App() {
   const [deleteTarget, setDeleteTarget] = useState<Pick<Meeting, 'id' | 'title'>>();
   const [deleteError, setDeleteError] = useState('');
   const [task, setTask] = useState<Task>();
+  const recordingPending = useRef(false);
   const [error, setError] = useState('');
   const requestId = useRef(0);
   const settingsTrigger = useRef<HTMLButtonElement>(null);
@@ -142,6 +143,17 @@ export default function App() {
     void subscription.catch((reason: unknown) => setError(String(reason)));
     return () => { void subscription.then((unsubscribe) => unsubscribe(), () => undefined); };
   }, [desktop, refresh]);
+
+  const onMenuBarRecording = useEffectEvent((status: Overview['recordingStatus']) => {
+    if (!task && data.recordingStatus === status) void toggleRecording();
+  });
+
+  useEffect(() => {
+    if (!desktop) return;
+    const subscription = listen<Overview['recordingStatus']>('menu-bar-recording', ({ payload }) => onMenuBarRecording(payload));
+    void subscription.catch((reason: unknown) => setError(String(reason)));
+    return () => { void subscription.then((unsubscribe) => unsubscribe(), () => undefined); };
+  }, [desktop]);
 
   useEffect(() => {
     if (!working) return;
@@ -232,8 +244,10 @@ export default function App() {
     }
   }
 
-  function toggleRecording() {
-    return perform('record', async () => {
+  async function toggleRecording() {
+    if (recordingPending.current) return;
+    recordingPending.current = true;
+    await perform('record', async () => {
       const canLeave = await saveAndCloseNote();
       if (data.recordingStatus !== 'idle') {
         const entry = await invoke<Meeting>('stop_recording');
@@ -249,7 +263,7 @@ export default function App() {
       const entry = await invoke<Meeting>('start_recording', { title: '새 녹음 ' + date.replaceAll(':', '-') });
       selectImported(entry);
       setData((current) => ({ ...current, recordingStatus: 'recording', recordingElapsed: 0 }));
-    });
+    }).finally(() => { recordingPending.current = false; });
   }
 
   function installSpeakerPack() {
@@ -503,6 +517,7 @@ function MeetingDetail({
   const noteOpen = noteDraft !== undefined;
   const transcriptEdits = Object.values(transcriptDraft?.turns ?? {});
   const titleDraft = transcriptDraft?.title;
+  const titleErrorId = useId();
   const titleChanged = !!titleDraft && titleDraft.text !== titleDraft.original && titleDraft.text.trim() !== titleDraft.original;
   const emptyTitle = !!titleDraft && !titleDraft.text.trim();
   const emptySegment = transcriptEdits.some((edit) => !edit.text.trim());
@@ -660,7 +675,8 @@ function MeetingDetail({
               <>
                 <span aria-hidden="true">{titleDraft.text || '회의 제목'}</span>
                 <textarea className="detail-title-input" rows={1} aria-label="회의 제목" placeholder="회의 제목"
-                  aria-invalid={emptyTitle || undefined} value={titleDraft.text} disabled={savingTranscript}
+                  aria-invalid={emptyTitle || undefined} aria-describedby={emptyTitle ? titleErrorId : undefined}
+                  value={titleDraft.text} disabled={savingTranscript}
                   onKeyDown={(event) => {
                     if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.preventDefault();
                   }}
@@ -703,11 +719,9 @@ function MeetingDetail({
           {!editingTranscript && noteOpen && <MeetingNote value={noteDraft} error={noteError} saving={savingNote}
             onChange={onEditNote} onClose={closeNote} onDismiss={() => void afterSavingNote()} />}
         </div>
+        {emptyTitle && <p id={titleErrorId} className="field-error" role="alert">회의 제목을 입력해 주세요.</p>}
       </div>
-      {editingTranscript && (transcriptError || emptyTitle || emptySegment) && <p className="error-banner" role="alert">
-        {emptyTitle ? '회의 제목을 입력해 주세요.'
-          : emptySegment ? '구간 전체를 비울 수 없습니다. 내용을 입력하거나 편집을 취소해 주세요.' : transcriptError}
-      </p>}
+      {editingTranscript && transcriptError && <p className="error-banner" role="alert">{transcriptError}</p>}
       <div className="detail-content" ref={content} onScroll={(event) => {
         const viewport = event.currentTarget;
         followPreview.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 48;

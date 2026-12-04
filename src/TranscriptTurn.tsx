@@ -1,4 +1,4 @@
-import { Fragment } from 'react';
+import { Fragment, useId } from 'react';
 import Icon from './Icon';
 import { SpeakerAvatar } from './SpeakerChangeDialog';
 import { formatTranscriptTurn, isFillerOnly, joinTranscriptText } from './transcriptText';
@@ -64,6 +64,8 @@ export default function TranscriptTurn({
 }) {
   const { startSegment, segments, speaker } = turn;
   const text = editor?.text ?? joinTranscriptText(segments);
+  const emptyText = !text.trim();
+  const textErrorId = useId();
   const inline = continuation || !speakerName;
   return (
     <div className="transcript-turn" data-continuation={continuation || undefined} data-inline={inline || undefined} data-editing={!!editor || undefined} data-turn-id={startSegment.id}>
@@ -88,9 +90,10 @@ export default function TranscriptTurn({
               <span aria-hidden="true">{text}{'\u200B'}</span>
               <textarea value={text} rows={1} disabled={editor.saving}
                 aria-label={`${speakerName ? speakerName + ' ' : ''}${time} 구간 전사문`}
-                aria-invalid={text.trim() ? undefined : true}
+                aria-invalid={emptyText || undefined} aria-describedby={emptyText ? textErrorId : undefined}
                 onChange={(event) => editor.onChange(event.target.value)} />
             </div>
+            {emptyText && <p id={textErrorId} className="field-error" role="alert">전사 내용을 입력해 주세요.</p>}
           </div>
         ) : <p className="turn-text">
           {segments.map((segment, index) => (

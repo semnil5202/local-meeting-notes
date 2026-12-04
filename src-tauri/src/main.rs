@@ -3,6 +3,8 @@ mod clipboard;
 mod diarization;
 #[cfg(target_os = "macos")]
 mod dock_icon;
+#[cfg(target_os = "macos")]
+mod menu_bar;
 mod pipeline;
 mod processing_queue;
 mod recording;
@@ -665,8 +667,48 @@ fn set_dock_icon(app: AppHandle, color: Option<String>) -> std::result::Result<(
     }
 }
 
+#[tauri::command]
+fn menu_bar_visibility(
+    app: AppHandle,
+    visible: Option<bool>,
+) -> std::result::Result<Option<bool>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let menu = app.state::<menu_bar::MenuBar>();
+        let previous = menu.visible();
+        if let Some(visible) = visible.filter(|&value| value != previous) {
+            menu.set_visible(&app, visible)
+                .map_err(|error| error.to_string())?;
+            if let Err(error) = app.state::<Workspace>().store.set_menu_bar_visible(visible) {
+                let _ = menu.set_visible(&app, previous);
+                return Err(error.to_string());
+            }
+        }
+        Ok(Some(menu.visible()))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, visible);
+        Ok(None)
+    }
+}
+
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .manage(menu_bar::MenuBar::default())
+        .on_menu_event(|app, event| menu_bar::handle_menu(app, event.id().as_ref()))
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" && window.state::<menu_bar::MenuBar>().visible() {
+                    if window.hide().is_ok() {
+                        api.prevent_close();
+                    }
+                }
+            }
+        });
+    builder
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let root = app.path().app_data_dir()?;
@@ -684,11 +726,25 @@ fn main() {
                 processing_progress: Mutex::new(Default::default()),
                 recorder: Mutex::new(recording::Recorder::default()),
             });
+            #[cfg(target_os = "macos")]
+            {
+                let menu = app.state::<menu_bar::MenuBar>();
+                let result = app
+                    .state::<Workspace>()
+                    .store
+                    .menu_bar_visible()
+                    .and_then(|visible| menu.set_visible(app.handle(), visible));
+                if let Err(error) = result {
+                    eprintln!("Could not restore menu bar visibility: {error}");
+                }
+                menu_bar::start_timer(app.handle().clone());
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             overview,
             set_dock_icon,
+            menu_bar_visibility,
             install_model_pack,
             import_audio,
             delete_meeting,
@@ -704,6 +760,19 @@ fn main() {
             save_meeting_note,
             assign_speaker
         ])
-        .run(tauri::generate_context!())
-        .expect("could not start Sotes");
+        .build(tauri::generate_context!())
+        .expect("could not start Sotes")
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            if matches!(
+                _event,
+                tauri::RunEvent::Reopen {
+                    has_visible_windows: false,
+                    ..
+                }
+            ) && _app.state::<menu_bar::MenuBar>().visible()
+            {
+                menu_bar::show_window(_app);
+            }
+        });
 }

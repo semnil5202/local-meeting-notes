@@ -67,9 +67,35 @@ export default function SettingsPage({ accent, selectColor, prompt, defaultPromp
   const [draft, setDraft] = useState(prompt);
   const [feedback, setFeedback] = useState('');
   const [error, setError] = useState('');
+  const [menuBarVisible, setMenuBarVisible] = useState<boolean | null>(null);
+  const [menuBarSaving, setMenuBarSaving] = useState(false);
+  const [menuBarError, setMenuBarError] = useState('');
   const cleaned = draft.trim();
 
   useLayoutEffect(() => { heading.current?.focus(); }, []);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    let active = true;
+    void invoke<boolean | null>('menu_bar_visibility').then((visible) => {
+      if (active) setMenuBarVisible(visible);
+    }).catch(() => {
+      if (active) setMenuBarError('메뉴 막대 설정을 불러오지 못했습니다.');
+    });
+    return () => { active = false; };
+  }, []);
+
+  async function changeMenuBarVisibility(visible: boolean) {
+    setMenuBarSaving(true);
+    setMenuBarError('');
+    try {
+      setMenuBarVisible(await invoke<boolean>('menu_bar_visibility', { visible }));
+    } catch {
+      setMenuBarError('메뉴 막대 설정을 변경하지 못했습니다.');
+    } finally {
+      setMenuBarSaving(false);
+    }
+  }
 
   return (
     <section className="settings-page" aria-labelledby="settings-title">
@@ -77,6 +103,15 @@ export default function SettingsPage({ accent, selectColor, prompt, defaultPromp
         <h1 id="settings-title" ref={heading} tabIndex={-1}>설정</h1>
         <button className="button button-outline" type="button" onClick={onClose}>회의로 돌아가기</button>
       </header>
+      {(menuBarVisible !== null || menuBarError) && <section className="settings-section">
+        <h2>메뉴 막대</h2>
+        {menuBarVisible !== null && <label className="settings-checkbox">
+          <input type="checkbox" checked={menuBarVisible} disabled={menuBarSaving}
+            onChange={(event) => void changeMenuBarVisibility(event.target.checked)} />
+          메뉴 막대에 표시
+        </label>}
+        {menuBarError && <p role="alert" className="media-error">{menuBarError}</p>}
+      </section>}
       <section className="settings-section">
         <h2 id="accent-title">테마</h2>
         <div className="accent-grid" role="radiogroup" aria-labelledby="accent-title">

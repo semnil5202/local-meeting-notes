@@ -20,7 +20,7 @@
     "active": true,
     "targets": ["app"],
     "macOS": { "minimumSystemVersion": "15.0" },
-    "resources": ["runtime/ffmpeg", "runtime/whisper-cli", "runtime/sherpa-onnx-offline-speaker-diarization", "runtime/ggml-silero-v6.2.0.bin"],
+    "resources": ["runtime/ffmpeg", "runtime/whisper-cli", "runtime/whisper-vad-speech-segments", "runtime/sherpa-onnx-offline-speaker-diarization", "runtime/ggml-silero-v6.2.0.bin"],
     "icon": ["icons/icon.png", "icons/icon.icns"]
   }
 }

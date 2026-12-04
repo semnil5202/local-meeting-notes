@@ -273,6 +273,25 @@ impl Store {
         Ok(db)
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn menu_bar_visible(&self) -> Result<bool> {
+        Ok(self.connect()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE key='menu_bar_visible' AND value='1')",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn set_menu_bar_visible(&self, visible: bool) -> Result<()> {
+        self.connect()?.execute(
+            "INSERT INTO settings(key,value) VALUES('menu_bar_visible',?1)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [if visible { "1" } else { "0" }],
+        )?;
+        Ok(())
+    }
+
     pub fn list(&self) -> Result<Vec<Meeting>> {
         let db = self.connect()?;
         let mut query = db.prepare(&format!(
