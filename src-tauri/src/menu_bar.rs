@@ -100,7 +100,7 @@ fn record_label((status, elapsed): (&str, u64)) -> String {
             } else {
                 format!("{minutes:02}:{seconds:02}")
             };
-            format!("녹음 중 · {time} · 녹음 종료")
+            format!("녹음 종료 · {time}")
         }
         "saved" => "녹음 저장 재시도".into(),
         _ => "녹음 시작".into(),
@@ -153,14 +153,8 @@ mod tests {
     #[test]
     fn recording_menu_label_tracks_status_and_duration() {
         assert_eq!(record_label(("idle", 0)), "녹음 시작");
-        assert_eq!(
-            record_label(("recording", 65)),
-            "녹음 중 · 01:05 · 녹음 종료"
-        );
-        assert_eq!(
-            record_label(("recording", 3665)),
-            "녹음 중 · 01:01:05 · 녹음 종료"
-        );
+        assert_eq!(record_label(("recording", 65)), "녹음 종료 · 01:05");
+        assert_eq!(record_label(("recording", 3665)), "녹음 종료 · 01:01:05");
         assert_eq!(record_label(("saved", 65)), "녹음 저장 재시도");
     }
 }
