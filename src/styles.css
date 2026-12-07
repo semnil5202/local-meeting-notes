@@ -144,13 +144,15 @@ svg { flex: none; }
 .speaker-count-anchor > button[aria-expanded="true"] { color: var(--primary-ink); background: var(--primary-subtle); }
 .speaker-count-dropdown { position: absolute; z-index: 4; right: 0; top: calc(100% + 6px); display: grid; gap: 10px; width: min(248px, calc(100vw - 32px)); padding: 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--canvas); box-shadow: 0 7px 26px #30252920; }
 .speaker-count-modes { display: grid; gap: 3px; min-width: 0; border: 0; margin: 0; padding: 0; }
-.speaker-count-mode.speaker-option { position: relative; grid-template-columns: auto minmax(0, 1fr) 16px; min-height: 36px; padding-inline: 7px 9px; cursor: pointer; }
+.speaker-count-mode.speaker-option { min-height: 36px; padding-inline: 10px; cursor: pointer; }
 .speaker-count-mode:hover { background: var(--quiet); }
 .speaker-count-mode[data-active] { background: var(--primary-subtle); color: var(--primary-ink); }
 .speaker-count-mode:has(input:focus-visible) { outline: 2px solid var(--primary-ink); outline-offset: -2px; }
 .speaker-count-mode:has(input:disabled) { cursor: default; }
-.speaker-count-mode-icon { display: grid; place-items: center; width: 24px; height: 24px; color: var(--muted); }
-.speaker-count-mode[data-active] .speaker-count-mode-icon { color: inherit; }
+.speaker-count-mode input { appearance: none; width: 15px; height: 15px; margin: 0; border: 1.5px solid var(--muted); border-radius: 50%; cursor: inherit; }
+.speaker-count-mode input:checked { border-color: currentColor; background: radial-gradient(circle, currentColor 3.4px, transparent 3.7px); }
+.speaker-count-mode input:focus-visible { outline: none; }
+@media (forced-colors: active) { .speaker-count-mode input { appearance: auto; } }
 .speaker-count-stepper { display: grid; grid-template-columns: 34px minmax(0, 1fr) 34px; min-height: 34px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
 .speaker-count-stepper button { display: grid; place-items: center; background: transparent; color: var(--ink); border: 0; border-radius: 5px; font-size: 16px; }
 .speaker-count-stepper button:hover:not(:disabled) { background: var(--quiet); }

@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import Icon from './Icon';
 
 const maxSpeakerCount = 100;
-const modes = [[false, '자동 감지', 'sparkles'], [true, '직접 지정', 'sliders']] as const;
+const modes = [[false, '자동 감지'], [true, '직접 지정']] as const;
 
 export default function SpeakerCountDropdown({ count, hasManualChanges, onSave, onClose }: {
   count: number | null;
@@ -76,14 +76,12 @@ export default function SpeakerCountDropdown({ count, hasManualChanges, onSave, 
     </div>
     <fieldset className="speaker-count-modes" disabled={saving}>
       <legend className="sr-only">참여자 수 설정 방식</legend>
-      {modes.map(([isFixed, label, icon]) => (
+      {modes.map(([isFixed, label]) => (
         <label className="speaker-option speaker-count-mode" key={label} data-active={fixed === isFixed || undefined}>
-          <input className="sr-only" type="radio" name={modeName} checked={fixed === isFixed}
+          <input type="radio" name={modeName} checked={fixed === isFixed}
             ref={(count !== null) === isFixed ? initialChoice : undefined}
             onChange={() => { setFixed(isFixed); setConfirming(false); setError(''); }} />
-          <span className="speaker-count-mode-icon"><Icon name={icon} /></span>
           <span>{label}</span>
-          {fixed === isFixed && <Icon name="check" />}
         </label>
       ))}
     </fieldset>
