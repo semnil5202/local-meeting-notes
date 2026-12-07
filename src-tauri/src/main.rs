@@ -414,6 +414,51 @@ async fn start_speaker_analysis(app: AppHandle, id: String) -> std::result::Resu
 }
 
 #[tauri::command]
+async fn set_speaker_count(
+    app: AppHandle,
+    id: String,
+    count: Option<u16>,
+    replace_manual: bool,
+) -> std::result::Result<(), String> {
+    background(move || {
+        let state = app.state::<Workspace>();
+        let models = state.store.speaker_models()?.filter(|_| {
+            pipeline::engine(&app, diarization::ENGINE).is_some()
+                && pipeline::engine(&app, "ffmpeg").is_some()
+        });
+        let stage = ProcessingStage::Speakers;
+        let should_start = {
+            let mut processing = state.processing.lock().expect("processing");
+            if processing.deleting.contains(&id) {
+                return Err("삭제 중인 회의입니다.".into());
+            }
+            match state
+                .store
+                .change_speaker_count(&id, count, replace_manual, models.is_some())?
+            {
+                Some(meeting) => {
+                    let models = models.ok_or("참여자 분리 모델을 찾을 수 없습니다.")?;
+                    let lane = stage as usize;
+                    if let Some((active_id, cancelled)) = &processing.active[lane] {
+                        if *active_id == id {
+                            cancelled.store(true, Ordering::Release);
+                        }
+                    }
+                    processing.queues[lane].enqueue_first(ProcessingJob::Speakers(meeting, models))
+                }
+                None => false,
+            }
+        };
+        if should_start {
+            run_processing_queue(app.clone(), stage);
+        }
+        let _ = app.emit("processing-state-changed", ());
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
 async fn rename_speakers(
     app: AppHandle,
     id: String,
@@ -586,13 +631,9 @@ fn run_processing_queue(app: AppHandle, stage: ProcessingStage) {
                     run_transcript_job(&app, &state, meeting, models, preview, control);
                 }
                 ProcessingJob::Speakers(meeting, models) => {
-                    let result = diarization::run(&app, &state.store, &meeting, &models, control);
-                    if let Err(error) = result {
-                        if let Err(write_error) =
-                            state.store.fail_speakers(&meeting.id, &error.to_string())
-                        {
-                            eprintln!("Could not store speaker failure: {write_error}");
-                        }
+                    if let Err(error) = run_speaker_job(&app, &state, &meeting.id, &models, control)
+                    {
+                        eprintln!("Could not update speaker analysis: {error}");
                     }
                 }
             }
@@ -604,6 +645,36 @@ fn run_processing_queue(app: AppHandle, stage: ProcessingStage) {
             let _ = app.emit("processing-state-changed", ());
         }
     });
+}
+
+fn run_speaker_job(
+    app: &AppHandle,
+    state: &Workspace,
+    id: &str,
+    models: &SpeakerModels,
+    control: JobControl<'_>,
+) -> Result<()> {
+    let meeting = {
+        let _processing = state.processing.lock().expect("processing");
+        if control.check().is_err() || !state.store.begin_speaker_analysis(id)? {
+            return Ok(());
+        }
+        state.store.meeting_for_speakers(id)
+    };
+    let _ = app.emit("processing-state-changed", ());
+    let result = meeting.and_then(|meeting| diarization::run(app, &meeting, models, control));
+    // A restart and the previous result cannot update the same run concurrently.
+    let processing = state.processing.lock().expect("processing");
+    if control.check().is_err() {
+        if processing.deleting.contains(id) {
+            state.store.fail_speakers(id, INTERRUPTED)?;
+        }
+        return Ok(());
+    }
+    match result {
+        Ok(labels) => state.store.save_speakers(id, &labels),
+        Err(error) => state.store.fail_speakers(id, &error.to_string()),
+    }
 }
 
 fn run_transcript_job(
@@ -755,6 +826,7 @@ fn main() {
             stop_recording,
             install_speaker_pack,
             start_speaker_analysis,
+            set_speaker_count,
             rename_speakers,
             edit_transcript,
             save_meeting_note,

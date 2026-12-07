@@ -1,6 +1,6 @@
 use crate::{
     pipeline::{command, engine, normalize_audio, run_inference, JobControl},
-    store::{default_speaker_name, Meeting, Segment, SpeakerLabels, SpeakerModels, Store},
+    store::{default_speaker_name, Meeting, Segment, SpeakerLabels, SpeakerModels},
     Result,
 };
 use std::{
@@ -27,28 +27,31 @@ struct Turn {
 
 pub fn run(
     app: &AppHandle,
-    store: &Store,
     meeting: &Meeting,
     models: &SpeakerModels,
     control: JobControl<'_>,
-) -> Result<()> {
-    if !store.begin_speaker_analysis(&meeting.id)? {
-        return Ok(());
-    }
+) -> Result<SpeakerLabels> {
     let work = tempfile::tempdir()?;
     let wav = work.path().join("audio.wav");
     normalize_audio(engine(app, "ffmpeg"), &meeting.original, &wav, control)?;
-    let turns = analyze(engine(app, ENGINE), &wav, models, control)?;
+    let turns = analyze(
+        engine(app, ENGINE),
+        &wav,
+        models,
+        meeting.speaker_count,
+        control,
+    )?;
     let mut labels = map_labels(&turns, &meeting.segments);
     labels.assign_remaining_segments(&meeting.segments)?;
     control.check()?;
-    store.save_speakers(&meeting.id, &labels)
+    Ok(labels)
 }
 
 fn analyze(
     executable: Option<PathBuf>,
     wav: &Path,
     models: &SpeakerModels,
+    expected: Option<u16>,
     control: JobControl<'_>,
 ) -> Result<Vec<Turn>> {
     let mut sherpa = command(executable, ENGINE)?;
@@ -63,7 +66,10 @@ fn analyze(
         .arg(embedding)
         .arg(format!("--segmentation.num-threads={threads}"))
         .arg(format!("--embedding.num-threads={threads}"))
-        .arg("--clustering.num-clusters=-1")
+        .arg(format!(
+            "--clustering.num-clusters={}",
+            expected.map(i32::from).unwrap_or(-1)
+        ))
         .arg(format!(
             "--clustering.cluster-threshold={AUTO_CLUSTER_THRESHOLD}"
         ))
@@ -311,6 +317,16 @@ mod tests {
     #[test]
     #[ignore = "requires Sherpa, an installed speaker model pack and a two-speaker WAV fixture"]
     fn separates_real_audio_by_automatic_detection() -> Result<()> {
+        assert_two_speakers(None)
+    }
+
+    #[test]
+    #[ignore = "requires Sherpa, an installed speaker model pack and a two-speaker WAV fixture"]
+    fn separates_real_audio_with_fixed_count() -> Result<()> {
+        assert_two_speakers(Some(2))
+    }
+
+    fn assert_two_speakers(expected: Option<u16>) -> Result<()> {
         let folder = PathBuf::from(std::env::var("MEETING_TEST_SPEAKER_PACK")?);
         let executable = PathBuf::from(std::env::var("MEETING_ENGINE_DIR")?).join(ENGINE);
         let audio = PathBuf::from(std::env::var("MEETING_TEST_TWO_SPEAKERS")?);
@@ -323,7 +339,7 @@ mod tests {
             cancelled: &cancelled,
             progress: Some(&|_| {}),
         };
-        let turns = analyze(Some(executable), &audio, &models, control)?;
+        let turns = analyze(Some(executable), &audio, &models, expected, control)?;
         let count = turns
             .iter()
             .map(|item| item.speaker)

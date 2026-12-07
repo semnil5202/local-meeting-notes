@@ -9,6 +9,7 @@ import MeetingCopyActions, { defaultSummaryPrompt, loadSummaryPrompt, summaryPro
 import MeetingNote from './MeetingNote';
 import { speakersBusy, type Diarization } from './speakerLabels';
 import SpeakerChangeDialog, { type SpeakerChange, type SpeakerSelection } from './SpeakerChangeDialog';
+import SpeakerCountDropdown from './SpeakerCountDropdown';
 import TranscriptTurn, { groupTranscript, type DisplayTurn, type Segment, type TranscriptEdit } from './TranscriptTurn';
 import { alignTranscriptEdit, groupLiveTranscript, joinTranscriptText } from './transcriptText';
 
@@ -17,6 +18,7 @@ type Meeting = {
   id: string;
   title: string;
   note: string;
+  speakerCount: number | null;
   createdAt: number;
   original: string;
   duration: number;
@@ -398,6 +400,10 @@ export default function App() {
               processingProgress={data.processingProgress}
               speakerBusy={!!task}
               onRetrySpeakers={() => void perform('speakers', () => invoke('start_speaker_analysis', { id: selected.id }))}
+              onSaveSpeakerCount={async (count, replaceManual) => {
+                await invoke('set_speaker_count', { id: selected.id, count, replaceManual });
+                await refresh();
+              }}
               onRenameParticipant={async (participantId, name) => {
                 await invoke('rename_speakers', { id: selected.id, names: { [participantId]: name } });
                 await refresh();
@@ -460,7 +466,7 @@ export default function App() {
 
 function MeetingDetail({
   meeting, summaryPrompt, canProcess, onProcess, recording, previewReady, transcriptRunning, processingProgress, speakerBusy,
-  onRetrySpeakers, onRenameParticipant, onAssign,
+  onRetrySpeakers, onRenameParticipant, onAssign, onSaveSpeakerCount,
   transcriptDraft, onEditTranscript, onEditTitle, onEditText, onCancelTranscript, onSaveTranscript,
   noteDraft, noteError, savingNote, canOpenNote, onOpenNote, onEditNote, afterSavingNote,
 }: {
@@ -474,6 +480,7 @@ function MeetingDetail({
   processingProgress: Overview['processingProgress'];
   speakerBusy: boolean;
   onRetrySpeakers: () => void;
+  onSaveSpeakerCount: (count: number | null, replaceManual: boolean) => Promise<void>;
   onRenameParticipant: (id: number, name: string) => Promise<void>;
   onAssign: (change: SpeakerChange) => Promise<void>;
   transcriptDraft?: TranscriptDraft;
@@ -506,6 +513,10 @@ function MeetingDetail({
     : transcriptRunning ? '다른 회의의 전사가 끝나면 이 회의의 전사를 시작합니다.'
       : '곧 이 회의의 전사를 시작합니다.';
   const [speakerSelection, setSpeakerSelection] = useState<SpeakerSelection | null>(null);
+  const [speakerCountOpen, setSpeakerCountOpen] = useState(false);
+  const speakerCountTrigger = useRef<HTMLButtonElement>(null);
+  const titleInput = useRef<HTMLTextAreaElement>(null);
+  const [editingTurns, setEditingTurns] = useState<DisplayTurn[] | null>(null);
   const [time, setTime] = useState(0);
   const [mediaDuration, setMediaDuration] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -523,18 +534,21 @@ function MeetingDetail({
   const emptySegment = transcriptEdits.some((edit) => !edit.text.trim());
   const editingTranscript = transcriptDraft !== undefined;
   const canEditTranscript = meeting.status === 'ready' && meeting.segments.length > 0;
-  const canSaveTranscript = canEditTranscript && !emptyTitle && !emptySegment && !savingTranscript
-    && (titleChanged || transcriptEdits.length > 0);
+  const canSaveTranscript = !emptyTitle && !emptySegment && !savingTranscript
+    && (titleChanged || (canEditTranscript && transcriptEdits.length > 0));
   const duration = mediaDuration || meeting.duration;
   const activeSegment = meeting.segments.find((segment) => time >= segment.start && time < segment.end);
   const activeSegmentId = playing || time > 0 ? activeSegment?.id : undefined;
   const { speakers, assignments, linked_segments } = meeting.diarization.labels;
+  const hasManualSpeakerChanges = !!meeting.diarization.labels.manually_edited
+    || Object.entries(speakers).some(([id, name]) => name !== `참여자 ${id}`);
   const labelsNeedReview = meeting.diarization.needsReview;
   const hasSpeakers = !labelsNeedReview && Object.keys(speakers).length > 0;
   const omitInferredFillers = meeting.status === 'ready' && !speakersBusy(meeting.diarization) && !labelsNeedReview;
-  const turns = useMemo(() => groupTranscript(
+  const groupedTurns = useMemo(() => groupTranscript(
     meeting.segments, hasSpeakers ? assignments : undefined, omitInferredFillers, linked_segments,
   ), [meeting.segments, hasSpeakers, assignments, omitInferredFillers, linked_segments]);
+  const turns = editingTranscript ? editingTurns ?? groupedTurns : groupedTurns;
   const status = meeting.status;
   const transcribing = status === 'transcribing';
   const busy = status === 'queued' || status === 'transcribing';
@@ -552,6 +566,23 @@ function MeetingDetail({
     <span className="processing-percent">- {processingPercent}%</span>
   );
   const canEditSpeaker = !labelsNeedReview && !busy && !speakerBusy && !separatingSpeakers;
+
+  const closeSpeakerCount = useCallback((restoreFocus = true) => {
+    setSpeakerCountOpen(false);
+    if (restoreFocus) speakerCountTrigger.current?.focus();
+  }, []);
+
+  useLayoutEffect(() => {
+    if (editingTranscript) {
+      titleInput.current?.focus();
+      titleInput.current?.setSelectionRange(titleInput.current.value.length, titleInput.current.value.length);
+    }
+  }, [editingTranscript]);
+
+  useLayoutEffect(() => {
+    if (!editingTranscript) setEditingTurns(null);
+    else if (canEditTranscript && editingTurns === null) setEditingTurns(groupedTurns);
+  }, [editingTranscript, canEditTranscript, editingTurns, groupedTurns]);
 
   useLayoutEffect(() => {
     const saved = transcriptPosition.current;
@@ -674,7 +705,7 @@ function MeetingDetail({
             {titleDraft ? (
               <>
                 <span aria-hidden="true">{titleDraft.text || '회의 제목'}</span>
-                <textarea className="detail-title-input" rows={1} aria-label="회의 제목" placeholder="회의 제목"
+                <textarea ref={titleInput} className="detail-title-input" rows={1} aria-label="회의 제목" placeholder="회의 제목"
                   aria-invalid={emptyTitle || undefined} aria-describedby={emptyTitle ? titleErrorId : undefined}
                   value={titleDraft.text} disabled={savingTranscript}
                   onKeyDown={(event) => {
@@ -684,7 +715,7 @@ function MeetingDetail({
               </>
             ) : <h1>{meeting.title}</h1>}
           </div>
-          <div className="detail-title-actions" data-editable={canEditTranscript || undefined}>
+          <div className="detail-title-actions" data-editable={(canEditTranscript || editingTranscript) || undefined}>
             {!editingTranscript && <button type="button" ref={noteTrigger} className="detail-icon-button meeting-note-trigger"
               aria-label={hasNote ? '저장된 메모 열기' : '메모 추가'} title={hasNote ? '저장된 메모 열기' : '메모 추가'}
               aria-expanded={noteOpen} aria-controls={noteOpen ? 'meeting-note' : undefined}
@@ -696,7 +727,18 @@ function MeetingDetail({
               <Icon name="note" />
               {hasNote && <span className="meeting-note-dot" aria-hidden="true" />}
             </button>}
-            {canEditTranscript && (editingTranscript ? (
+            <div className="speaker-count-anchor">
+              <button type="button" ref={speakerCountTrigger} className="detail-icon-button" aria-label="참여자 수"
+                title={meeting.speakerCount == null ? '참여자 수 · 자동 감지' : `참여자 수 · ${meeting.speakerCount}명`}
+                aria-haspopup="dialog" aria-expanded={speakerCountOpen}
+                aria-controls={speakerCountOpen ? 'speaker-count-dropdown' : undefined}
+                onClick={() => speakerCountOpen ? closeSpeakerCount() : void afterSavingNote(() => setSpeakerCountOpen(true))}>
+                <Icon name="person" />
+              </button>
+              {speakerCountOpen && <SpeakerCountDropdown count={meeting.speakerCount ?? null} onClose={closeSpeakerCount}
+                hasManualChanges={hasManualSpeakerChanges} onSave={onSaveSpeakerCount} />}
+            </div>
+            {editingTranscript ? (
               <div className="transcript-edit-actions" role="group" aria-label="전사문 편집">
                 <button type="button" className="button button-primary" onClick={() => void saveEditedTranscript()}
                   disabled={!canSaveTranscript} aria-busy={savingTranscript}>저장</button>
@@ -706,7 +748,9 @@ function MeetingDetail({
                 }}>취소</button>
               </div>
             ) : (
-              <button type="button" className="detail-icon-button" aria-label="전사문 편집" title="전사문 편집"
+              <button type="button" className="detail-icon-button"
+                aria-label={canEditTranscript ? '전사문 편집' : '회의 제목 편집'}
+                title={canEditTranscript ? '제목과 전사문 편집' : '회의 제목 편집'}
                 onClick={() => void afterSavingNote(() => {
                   keepTranscriptPosition();
                   audio.current?.pause();
@@ -714,7 +758,7 @@ function MeetingDetail({
                 })}>
                 <Icon name="pencil" />
               </button>
-            ))}
+            )}
           </div>
           {!editingTranscript && noteOpen && <MeetingNote value={noteDraft} error={noteError} saving={savingNote}
             onChange={onEditNote} onClose={closeNote} onDismiss={() => void afterSavingNote()} />}
@@ -761,11 +805,11 @@ function MeetingDetail({
                 speakerName={speakerName}
                 continuation={speaker != null && turns[index - 1]?.speaker === speaker}
                 activeSegmentId={activeSegmentId} onPlay={(start) => seek(start, true)}
-                editor={transcriptDraft && {
+                editor={canEditTranscript && transcriptDraft ? {
                   text: transcriptDraft.turns[first.id]?.text,
                   onChange: (text) => onEditText(turn, text),
                   saving: savingTranscript,
-                }}
+                } : undefined}
                 onSpeaker={canEditSpeaker && !editingTranscript ? (anchor) => setSpeakerSelection({ anchor, source: speaker ?? null,
                   firstSegment: first.id, lastSegment: last.id }) : undefined} />;
             })}

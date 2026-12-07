@@ -22,6 +22,11 @@ impl<T> ProcessingQueue<T> {
         self.start_worker()
     }
 
+    pub fn enqueue_first(&mut self, job: T) -> bool {
+        self.jobs.push_front(job);
+        self.start_worker()
+    }
+
     pub fn set_paused(&mut self, paused: bool) -> bool {
         self.paused = paused;
         self.start_worker()
@@ -89,5 +94,18 @@ mod tests {
         assert_eq!(queue.next_job(), Some("first"));
         assert_eq!(queue.next_job(), Some("last"));
         assert_eq!(queue.next_job(), None);
+    }
+
+    #[test]
+    fn restarted_speaker_job_runs_before_waiting_meetings() {
+        let mut queue = ProcessingQueue::default();
+        assert!(queue.enqueue("A old"));
+        assert_eq!(queue.next_job(), Some("A old"));
+        assert!(!queue.enqueue("B"));
+        assert!(!queue.enqueue("C"));
+        assert!(!queue.enqueue_first("A new"));
+        assert_eq!(queue.next_job(), Some("A new"));
+        assert_eq!(queue.next_job(), Some("B"));
+        assert_eq!(queue.next_job(), Some("C"));
     }
 }

@@ -15,10 +15,13 @@ const paths = {
   close: 'm6 6 12 12M18 6 6 18',
   check: 'm5 12 4 4L19 6',
   pencil: 'm14.5 5.5 4 4 M4 20l1-4L16.5 4.5a2.83 2.83 0 0 1 4 4L9 20z',
+  person: 'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM5 20v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1',
+  sparkles: 'm10 5 2 5 5 2-5 2-2 5-2-5-5-2 5-2z M19 3v6 M16 6h6 M19 15v4 M17 17h4',
+  sliders: 'M4 6h5 M13 6h7 M4 12h10 M18 12h2 M4 18h2 M10 18h10 M9 4v4 M14 10v4 M6 16v4',
   note: 'M13 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v8l-7 8v-5a3 3 0 0 1 3-3h4 M8 8h8 M8 12h4',
   pin: 'M9 5h6l-1 4 3 4H7l3-4-1-4Z M12 13v5',
   retry: 'M20 10a8 8 0 1 0-.8 6 M20 5v5h-5',
-  resize: 'M4 6 18 20 M4 11 13 20 M4 16 8 20',
+  resize: 'M4 6 18 20 M4 11 13 20',
   trash: 'M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13 M10 10v7 M14 10v7',
 } as const;
 

@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 const SELECT: &str =
     "SELECT id, title, created_at, original, duration, meetings.status, meetings.error, segments,
-    speaker_runs.status, speaker_runs.error, speaker_runs.labels, meetings.note
+    speaker_runs.status, speaker_runs.error, speaker_runs.labels, meetings.note, meetings.speaker_count
     FROM meetings LEFT JOIN speaker_runs ON speaker_runs.meeting_id=meetings.id";
 const WHISPER: &str = "ggml-large-v3-turbo-q5_0.bin";
 const SEGMENTATION: &str = "segmentation.onnx";
@@ -25,6 +25,7 @@ pub struct Meeting {
     pub id: String,
     pub title: String,
     pub note: String,
+    pub speaker_count: Option<u16>,
     pub created_at: u64,
     pub original: String,
     pub duration: f64,
@@ -56,6 +57,14 @@ pub struct SpeakerLabels {
 }
 
 impl SpeakerLabels {
+    fn has_manual_changes(&self) -> bool {
+        self.manually_edited
+            || self
+                .speakers
+                .iter()
+                .any(|(&id, name)| *name != default_speaker_name(id))
+    }
+
     pub(crate) fn assign_remaining_segments(&mut self, segments: &[Segment]) -> Result<()> {
         let mut preceding = None;
         for segment in segments {
@@ -177,7 +186,7 @@ impl Store {
              CREATE TABLE IF NOT EXISTS meetings (
                 id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at INTEGER NOT NULL,
                 original TEXT NOT NULL, duration REAL NOT NULL DEFAULT 0, status TEXT NOT NULL,
-                error TEXT, segments TEXT NOT NULL DEFAULT '[]'
+                error TEXT, segments TEXT NOT NULL DEFAULT '[]', speaker_count INTEGER
              );
              CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS pending_audio_deletes (id TEXT PRIMARY KEY);
@@ -197,6 +206,14 @@ impl Store {
                 "ALTER TABLE meetings ADD COLUMN note TEXT NOT NULL DEFAULT ''",
                 [],
             )?;
+        }
+        let has_speaker_count: bool = schema.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('meetings') WHERE name='speaker_count')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_speaker_count {
+            schema.execute("ALTER TABLE meetings ADD COLUMN speaker_count INTEGER", [])?;
         }
         schema.commit()?;
         // Earlier versions saved the transcript before generating a separate summary.
@@ -421,6 +438,7 @@ impl Store {
             id,
             title,
             note: String::new(),
+            speaker_count: None,
             created_at,
             original,
             duration: 0.0,
@@ -459,6 +477,7 @@ impl Store {
                 title
             },
             note: String::new(),
+            speaker_count: None,
             created_at,
             original,
             duration: 0.0,
@@ -566,7 +585,7 @@ impl Store {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut meeting = tx.query_row(&format!("{SELECT} WHERE id=?1"), [id], read_meeting)?;
-        if meeting.status != "ready" {
+        if meeting.status != "ready" && !blocks.is_empty() {
             return Err("전사가 완료된 회의에서 수정할 수 있습니다.".into());
         }
         if let Some(title) = title {
@@ -772,12 +791,60 @@ impl Store {
         Ok(updated > 0)
     }
 
+    pub fn meeting_for_speakers(&self, id: &str) -> Result<Meeting> {
+        Ok(self
+            .connect()?
+            .query_row(&format!("{SELECT} WHERE id=?1"), [id], read_meeting)?)
+    }
+
+    pub fn change_speaker_count(
+        &self,
+        id: &str,
+        count: Option<u16>,
+        replace_manual: bool,
+        can_separate: bool,
+    ) -> Result<Option<Meeting>> {
+        if count.is_some_and(|count| {
+            !(1..=crate::diarization::MAX_AUTO_SPEAKERS).contains(&usize::from(count))
+        }) {
+            return Err("참여자 수는 1명에서 100명 사이로 입력해 주세요.".into());
+        }
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut meeting = tx.query_row(&format!("{SELECT} WHERE id=?1"), [id], read_meeting)?;
+        if meeting.speaker_count == count {
+            return Ok(None);
+        }
+        let ready = meeting.status == "ready" && !meeting.segments.is_empty();
+        if ready && meeting.diarization.labels.has_manual_changes() && !replace_manual {
+            return Err("수동으로 수정한 참여자 배정을 교체하려면 재분리를 확인해 주세요.".into());
+        }
+        if ready && !can_separate {
+            return Err("참여자 분리 모델과 실행 엔진을 준비해 주세요.".into());
+        }
+        tx.execute(
+            "UPDATE meetings SET speaker_count=?2 WHERE id=?1",
+            params![id, count],
+        )?;
+        let enqueue = ready && meeting.diarization.status.as_deref() != Some("queued");
+        if enqueue {
+            tx.execute(
+                "INSERT INTO speaker_runs(meeting_id,status) VALUES(?1,'queued')
+                 ON CONFLICT(meeting_id) DO UPDATE SET status='queued',error=NULL",
+                [id],
+            )?;
+        }
+        tx.commit()?;
+        meeting.speaker_count = count;
+        Ok(enqueue.then_some(meeting))
+    }
+
     pub fn fail_speakers(&self, id: &str, reason: &str) -> Result<()> {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut meeting = tx.query_row(&format!("{SELECT} WHERE id=?1"), [id], read_meeting)?;
         let labels = &mut meeting.diarization.labels;
-        if !labels.needs_review() {
+        if labels.assignments.is_empty() && !labels.needs_review() {
             labels.assign_remaining_segments(&meeting.segments)?;
         }
         tx.execute(
@@ -937,6 +1004,7 @@ fn read_meeting(row: &Row<'_>) -> rusqlite::Result<Meeting> {
     }
     Ok(Meeting {
         note: row.get(11)?,
+        speaker_count: row.get(12)?,
         id: row.get(0)?,
         title: row.get(1)?,
         created_at: row.get(2)?,
@@ -959,6 +1027,83 @@ fn read_meeting(row: &Row<'_>) -> rusqlite::Result<Meeting> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saves_title_and_requested_speakers_before_transcription_finishes() -> Result<()> {
+        let scratch = tempfile::tempdir()?;
+        let root = scratch.path().join("app-data");
+        let store = Store::new(root.clone())?;
+        let meeting = store.create_recording("이전 제목")?;
+        store.edit_transcript(
+            &meeting.id,
+            vec![],
+            Some(TitleEdit {
+                original: meeting.title,
+                text: "새 제목".into(),
+            }),
+        )?;
+        assert!(store
+            .change_speaker_count(&meeting.id, Some(4), false, false)?
+            .is_none());
+        assert!(store
+            .change_speaker_count(&meeting.id, Some(0), false, true)
+            .is_err());
+        store.finish_recording(&meeting.id, 4.0, "queued")?;
+        let segment = Segment {
+            id: 1,
+            start: 0.0,
+            end: 4.0,
+            text: "예제".into(),
+        };
+        let queued = store
+            .save_transcript(&meeting.id, &[segment], 4.0, true)?
+            .unwrap();
+        assert_eq!(queued.title, "새 제목");
+        assert_eq!(queued.speaker_count, Some(4));
+        assert!(store
+            .change_speaker_count(&meeting.id, Some(3), false, true)?
+            .is_none());
+        assert!(store.begin_speaker_analysis(&meeting.id)?);
+        assert_eq!(
+            store.meeting_for_speakers(&meeting.id)?.speaker_count,
+            Some(3)
+        );
+        assert!(store
+            .change_speaker_count(&meeting.id, Some(2), false, true)?
+            .is_some());
+        let reopened = Store::new(root)?.meeting_for_speakers(&meeting.id)?;
+        assert_eq!(reopened.speaker_count, Some(2));
+        assert_eq!(reopened.title, "새 제목");
+        Ok(())
+    }
+
+    #[test]
+    fn keeps_manual_labels_until_a_replacement_succeeds() -> Result<()> {
+        let scratch = tempfile::tempdir()?;
+        let store = Store::new(scratch.path().join("app-data"))?;
+        let meeting = store.create_recording("회의")?;
+        let segment = Segment {
+            id: 1,
+            start: 0.0,
+            end: 2.0,
+            text: "예제".into(),
+        };
+        store.save_transcript(&meeting.id, &[segment], 2.0, false)?;
+        store.rename_speakers(&meeting.id, BTreeMap::from([(1, "실제 이름".into())]))?;
+        assert!(store
+            .change_speaker_count(&meeting.id, Some(2), false, true)
+            .is_err());
+        assert!(store
+            .change_speaker_count(&meeting.id, Some(2), true, true)?
+            .is_some());
+        assert!(store.begin_speaker_analysis(&meeting.id)?);
+        store.fail_speakers(&meeting.id, "실패")?;
+        let failed = store.meeting_for_speakers(&meeting.id)?;
+        assert_eq!(failed.diarization.labels.speakers[&1], "실제 이름");
+        assert_eq!(failed.diarization.labels.assignments[&1], 1);
+        assert_eq!(failed.segments[0].text, "예제");
+        Ok(())
+    }
 
     #[test]
     fn saves_plain_text_notes_for_existing_meetings() -> Result<()> {
