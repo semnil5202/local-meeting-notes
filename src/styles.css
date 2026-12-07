@@ -150,7 +150,7 @@ svg { flex: none; }
 .speaker-count-mode:has(input:focus-visible) { outline: 2px solid var(--primary-ink); outline-offset: -2px; }
 .speaker-count-mode:has(input:disabled) { cursor: default; }
 .speaker-count-mode input { appearance: none; width: 15px; height: 15px; margin: 0; border: 1.5px solid var(--muted); border-radius: 50%; cursor: inherit; }
-.speaker-count-mode input:checked { border-color: currentColor; background: radial-gradient(circle, currentColor 3.4px, transparent 3.7px); }
+.speaker-count-mode input:checked { border-color: var(--primary-ink); background: radial-gradient(circle, var(--primary-ink) 3.4px, transparent 3.7px); }
 .speaker-count-mode input:focus-visible { outline: none; }
 @media (forced-colors: active) { .speaker-count-mode input { appearance: auto; } }
 .speaker-count-stepper { display: grid; grid-template-columns: 34px minmax(0, 1fr) 34px; min-height: 34px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
