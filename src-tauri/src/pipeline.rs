@@ -1,5 +1,5 @@
 use crate::{
-    recording::{PreviewChunk, PreviewPart, PreviewTranscript},
+    recording::PreviewChunk,
     store::{Meeting, Models, Segment, Store},
     Result,
 };
@@ -95,7 +95,6 @@ pub fn run(
     meeting: &Meeting,
     models: &Models,
     auto_separate: bool,
-    preview: PreviewTranscript,
     control: JobControl<'_>,
 ) -> Result<Option<Meeting>> {
     process(
@@ -104,7 +103,6 @@ pub fn run(
         meeting,
         models,
         auto_separate,
-        preview,
         control,
     )
 }
@@ -115,7 +113,6 @@ fn process(
     meeting: &Meeting,
     models: &Models,
     auto_separate: bool,
-    preview: PreviewTranscript,
     control: JobControl<'_>,
 ) -> Result<Option<Meeting>> {
     if !store.begin_transcription(&meeting.id)? {
@@ -141,71 +138,26 @@ fn process(
     let mut audio = hound::WavReader::open(&wav)?;
     let rate = f64::from(audio.spec().sample_rate);
     let duration = f64::from(audio.duration()) / rate;
-    // The final VAD pass needs the full recording to preserve its speech boundaries.
-    let reused = if vad_model.is_none() && preview.model.as_ref() == Some(&models.whisper) {
-        merge_preview(preview.parts, duration, |start, end| {
-            control.check()?;
-            let first = (start * rate).round() as u32;
-            let last = (end * rate).round() as u32;
-            if first == last {
-                return Ok(Vec::new());
-            }
-            let output = work.path().join(format!("gap-{first}"));
-            let gap = output.with_extension("wav");
-            write_audio_range(&mut audio, &gap, first, last)?;
-            transcribe_wav(
-                executable.clone(),
-                models,
-                &gap,
-                &output,
-                None,
-                JobControl {
-                    progress: Some(&|percent| {
-                        if let Some(progress) = control.progress {
-                            let covered = start + (end - start) * f64::from(percent) / 100.0;
-                            progress((100.0 * covered / duration) as u8);
-                        }
-                    }),
-                    ..control
-                },
-            )
-        })
-        .unwrap_or_else(|error| {
-            eprintln!("Could not reuse recording preview: {error}");
-            None
-        })
-    } else {
-        None
-    };
-    control.check()?;
-    let transcription_wav = if vad_model.is_some() {
-        let boosted = work.path().join("transcription-audio.wav");
-        convert_audio(
-            ffmpeg,
-            wav.as_os_str(),
-            &boosted,
-            Some(FINAL_AUDIO_FILTER),
-            control,
-        )?;
-        let prepared = hound::WavReader::open(&boosted)?;
-        if prepared.spec() != audio.spec() || prepared.duration() != audio.duration() {
-            return Err("전사용 음량 보정 후 오디오의 시간 정보가 달라졌습니다.".into());
-        }
-        boosted
-    } else {
-        wav
-    };
-    let segments = match reused {
-        Some(segments) => segments,
-        None => transcribe_wav(
-            executable.clone(),
-            models,
-            &transcription_wav,
-            &work.path().join("transcript"),
-            vad_model.as_deref(),
-            control,
-        )?,
-    };
+    let transcription_wav = work.path().join("transcription-audio.wav");
+    convert_audio(
+        ffmpeg,
+        wav.as_os_str(),
+        &transcription_wav,
+        Some(FINAL_AUDIO_FILTER),
+        control,
+    )?;
+    let prepared = hound::WavReader::open(&transcription_wav)?;
+    if prepared.spec() != audio.spec() || prepared.duration() != audio.duration() {
+        return Err("전사용 음량 보정 후 오디오의 시간 정보가 달라졌습니다.".into());
+    }
+    let segments = transcribe_wav(
+        executable.clone(),
+        models,
+        &transcription_wav,
+        &work.path().join("transcript"),
+        vad_model.as_deref(),
+        control,
+    )?;
     let mut segments = retry_suspicious_transcript(segments, duration, |start, end| {
         control.check()?;
         let first = (start * rate).round() as u32;
@@ -444,99 +396,12 @@ fn retry_suspicious_transcript(
     result
 }
 
-fn merge_preview(
-    parts: Vec<PreviewPart>,
-    duration: f64,
-    mut transcribe_gap: impl FnMut(f64, f64) -> Result<Vec<Segment>>,
-) -> Result<Option<Vec<Segment>>> {
-    const BOUNDARY_SECONDS: f64 = 1.0;
-    let mut segments = Vec::new();
-    let mut gaps = Vec::new();
-    let mut covered = 0.0;
-    for part in parts.into_iter().filter(|part| !part.segments.is_empty()) {
-        let end = part.end.min(duration);
-        if !part.start.is_finite()
-            || !part.end.is_finite()
-            || part.start < covered
-            || end <= part.start
-        {
-            return Ok(None);
-        }
-        if part.start > covered {
-            gaps.push((covered, part.start));
-        }
-        covered = end;
-        segments.extend(part.segments.into_iter().filter_map(|mut segment| {
-            segment.end = segment.end.min(end);
-            (segment.start >= part.start && segment.start < segment.end).then_some(segment)
-        }));
-    }
-    if segments.is_empty() {
-        return Ok(None);
-    }
-    if covered < duration {
-        gaps.push((covered, duration));
-    }
-
-    // Re-decode context on each side and replace whole cached segments at the seam.
-    let mut replacements: Vec<(f64, f64)> = Vec::new();
-    for (start, end) in gaps {
-        let mut start = (start - BOUNDARY_SECONDS).max(0.0);
-        let mut end = (end + BOUNDARY_SECONDS).min(duration);
-        for segment in segments.iter().rev() {
-            if segment.start < start && start < segment.end {
-                start = segment.start;
-            }
-        }
-        for segment in &segments {
-            if segment.start < end && end < segment.end {
-                end = segment.end;
-            }
-        }
-        match replacements.last_mut() {
-            Some((_, last_end)) if start <= *last_end => *last_end = last_end.max(end),
-            _ => replacements.push((start, end)),
-        }
-    }
-    if replacements.as_slice() == [(0.0, duration)] {
-        return Ok(None);
-    }
-
-    let mut recovered = Vec::new();
-    for &(start, end) in &replacements {
-        let replacement = transcribe_gap(start, end)?;
-        if replacement.is_empty()
-            && segments
-                .iter()
-                .any(|segment| segment.start < end && start < segment.end)
-        {
-            return Ok(None);
-        }
-        recovered.extend(replacement.into_iter().filter_map(|mut segment| {
-            segment.start += start;
-            segment.end = (segment.end + start).min(end);
-            (segment.start < segment.end).then_some(segment)
-        }));
-    }
-    segments.retain(|segment| {
-        !replacements
-            .iter()
-            .any(|&(start, end)| segment.start < end && start < segment.end)
-    });
-    segments.extend(recovered);
-    segments.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.end.total_cmp(&b.end)));
-    for (index, segment) in segments.iter_mut().enumerate() {
-        segment.id = index + 1;
-    }
-    Ok((!segments.is_empty()).then_some(segments))
-}
-
 pub fn transcribe_preview(
     engine_path: impl Fn(&str) -> Option<PathBuf>,
     models: &Models,
     chunk: PreviewChunk,
     control: JobControl<'_>,
-) -> Result<PreviewPart> {
+) -> Result<Vec<Segment>> {
     control.check()?;
     let rate = f64::from(chunk.sample_rate);
     let start = chunk.first_sample as f64 / rate;
@@ -594,11 +459,7 @@ pub fn transcribe_preview(
         segment.start += start;
         segment.end = (segment.end + start).min(end);
     }
-    Ok(PreviewPart {
-        start,
-        end,
-        segments,
-    })
+    Ok(segments)
 }
 
 fn suspicious_preview(text: &str) -> bool {
@@ -1210,57 +1071,6 @@ mod tests {
     }
 
     #[test]
-    fn reuses_completed_ranges_and_replaces_segments_at_gap_edges() -> Result<()> {
-        let segment = |start, end, text: &str| Segment {
-            id: 0,
-            start,
-            end,
-            text: text.into(),
-        };
-        let parts = vec![
-            PreviewPart {
-                start: 0.0,
-                end: 10.0,
-                segments: vec![segment(2.0, 4.0, "앞부분"), segment(8.0, 10.0, "잘린 발언")],
-            },
-            PreviewPart {
-                start: 10.0,
-                end: 15.0,
-                segments: Vec::new(),
-            },
-            PreviewPart {
-                start: 15.0,
-                end: 25.0,
-                segments: vec![
-                    segment(15.0, 17.0, "겹친 발언"),
-                    segment(20.0, 22.0, "뒷부분"),
-                ],
-            },
-        ];
-        let mut gaps = Vec::new();
-        let result = merge_preview(parts, 27.0, |start, end| {
-            gaps.push((start, end));
-            Ok(vec![segment(0.0, end - start, "보충 전사")])
-        })?
-        .expect("parts should be reused");
-        assert_eq!(gaps, [(8.0, 17.0), (24.0, 27.0)]);
-        assert_eq!(
-            result
-                .iter()
-                .map(|part| (part.id, part.start, part.end, part.text.as_str()))
-                .collect::<Vec<_>>(),
-            [
-                (1, 2.0, 4.0, "앞부분"),
-                (2, 8.0, 17.0, "보충 전사"),
-                (3, 20.0, 22.0, "뒷부분"),
-                (4, 24.0, 27.0, "보충 전사"),
-            ]
-        );
-        assert!(merge_preview(Vec::new(), 27.0, |_, _| unreachable!())?.is_none());
-        Ok(())
-    }
-
-    #[test]
     #[ignore = "requires FFmpeg, Whisper Turbo, Silero VAD and a Korean audio fixture"]
     fn processes_audio_offline() -> Result<()> {
         let scratch = tempfile::tempdir()?;
@@ -1323,73 +1133,34 @@ mod tests {
             },
             control,
         )?;
-        assert!(!preview.segments.is_empty());
+        assert!(!preview.is_empty());
         assert!(preview
-            .segments
             .iter()
             .all(|segment| segment.start >= 5.0 && segment.end <= 10.0));
         let meeting = store.import_audio(&audio, "queued")?;
         assert!(engines.join(VAD_MODEL).is_file());
-        let preview_start = preview.start;
         process(
             |name| (ENGINES.contains(&name) || name == VAD_MODEL).then(|| engines.join(name)),
             &store,
             &meeting,
             &models,
             false,
-            PreviewTranscript {
-                model: Some(models.whisper.clone()),
-                parts: vec![PreviewPart {
-                    segments: vec![test_segment(5.0, 6.0, "임시 전사 표식")],
-                    ..preview
-                }],
-            },
             control,
         )?;
         let result = store.list()?.remove(0);
         assert_eq!(result.status, "ready");
         assert!(result.duration > 0.0);
         assert!(!result.segments.is_empty());
-        assert!(result.segments[0].start < preview_start);
-        assert!(result
-            .segments
-            .iter()
-            .all(|segment| segment.text != "임시 전사 표식"));
-        println!(
-            "Audio duration: {:.1}s; {} segments",
-            result.duration,
-            result.segments.len()
-        );
+        assert!(result.segments[0].start < 5.0);
+        let duration_with_vad = result.duration;
 
         let meeting = store.import_audio(&audio, "queued")?;
-        use crate::transcript_dictionary::{Dictionary, Rule};
-        store.set_transcript_dictionary(Dictionary {
-            max_distance: 1,
-            rules: vec![Rule {
-                aliases: vec!["재사용 검증".into(), "재사용 확인".into()],
-                replacement: "사전 검증".into(),
-            }],
-        })?;
-        let cached = Segment {
-            id: 99,
-            start: 0.5,
-            end: 1.0,
-            text: "재사용 검정".into(),
-        };
         process(
             |name| ENGINES.contains(&name).then(|| engines.join(name)),
             &store,
             &meeting,
             &models,
             false,
-            PreviewTranscript {
-                model: Some(models.whisper.clone()),
-                parts: vec![PreviewPart {
-                    start: 0.0,
-                    end: 5.0,
-                    segments: vec![cached],
-                }],
-            },
             control,
         )?;
         let result = store
@@ -1398,15 +1169,12 @@ mod tests {
             .find(|item| item.id == meeting.id)
             .unwrap();
         assert_eq!(result.status, "ready");
-        assert_eq!(result.segments[0].text, "사전 검증");
-        assert_eq!(result.segments[0].id, 1);
-        assert_eq!(result.segments[0].start, 0.5);
-        assert_eq!(result.segments[0].end, 1.0);
         assert!(result
             .segments
-            .iter()
-            .skip(1)
-            .any(|segment| segment.start >= 4.0));
+            .first()
+            .is_some_and(|segment| segment.start < 5.0));
+        assert!(result.segments.iter().any(|segment| segment.end > 5.0));
+        assert_eq!(result.duration, duration_with_vad);
         Ok(())
     }
 }

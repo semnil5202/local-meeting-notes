@@ -12,6 +12,7 @@ import SpeakerChangeDialog, { type SpeakerChange, type SpeakerSelection } from '
 import SpeakerCountDropdown from './SpeakerCountDropdown';
 import TranscriptTurn, { groupTranscript, type DisplayTurn, type Segment, type TranscriptEdit } from './TranscriptTurn';
 import { alignTranscriptEdit, groupLiveTranscript, joinTranscriptText } from './transcriptText';
+import { findTranscriptMatches, TranscriptHighlight } from './transcriptSearch';
 
 type Status = 'recording' | 'waiting' | 'queued' | 'transcribing' | 'ready' | 'failed';
 type Meeting = {
@@ -515,6 +516,10 @@ function MeetingDetail({
   const [speakerSelection, setSpeakerSelection] = useState<SpeakerSelection | null>(null);
   const [speakerCountOpen, setSpeakerCountOpen] = useState(false);
   const speakerCountTrigger = useRef<HTMLButtonElement>(null);
+  const searchTrigger = useRef<HTMLButtonElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const searchId = useId();
+  const [search, setSearch] = useState<{ query: string; index: number } | null>(null);
   const titleInput = useRef<HTMLTextAreaElement>(null);
   const [editingTurns, setEditingTurns] = useState<DisplayTurn[] | null>(null);
   const [time, setTime] = useState(0);
@@ -549,6 +554,17 @@ function MeetingDetail({
     meeting.segments, hasSpeakers ? assignments : undefined, omitInferredFillers, linked_segments,
   ), [meeting.segments, hasSpeakers, assignments, omitInferredFillers, linked_segments]);
   const turns = editingTranscript ? editingTurns ?? groupedTurns : groupedTurns;
+  const canSearch = !editingTranscript && (live ? liveParagraphs.length > 0 : turns.length > 0);
+  const searchOpen = canSearch && search !== null;
+  const searchQuery = searchOpen ? search.query : '';
+  const searchMatches = useMemo(() => {
+    if (!searchQuery.trim()) return findTranscriptMatches([], '');
+    const groups = live ? liveParagraphs : turns.map((turn) =>
+      turn.segments.map((segment) => ({ id: segment.id, text: segment.displayText })));
+    return findTranscriptMatches(groups, searchQuery);
+  }, [live, liveParagraphs, turns, searchQuery]);
+  const activeMatch = searchOpen && searchMatches.count
+    ? Math.min(search.index, searchMatches.count - 1) : undefined;
   const status = meeting.status;
   const transcribing = status === 'transcribing';
   const busy = status === 'queued' || status === 'transcribing';
@@ -571,6 +587,58 @@ function MeetingDetail({
     setSpeakerCountOpen(false);
     if (restoreFocus) speakerCountTrigger.current?.focus();
   }, []);
+
+  function openTranscriptSearch() {
+    if (searchOpen) {
+      searchInput.current?.focus();
+      searchInput.current?.select();
+      return;
+    }
+    void afterSavingNote(() => {
+      closeSpeakerCount(false);
+      setSearch({ query: '', index: 0 });
+    });
+  }
+
+  function closeTranscriptSearch() {
+    setSearch(null);
+    searchTrigger.current?.focus({ preventScroll: true });
+  }
+
+  function stepSearch(direction: number) {
+    const { count } = searchMatches;
+    if (!count) return;
+    setSearch((current) => current && {
+      ...current, index: (Math.min(current.index, count - 1) + direction + count) % count,
+    });
+  }
+
+  const onSearchShortcut = useEffectEvent((event: KeyboardEvent) => {
+    if (event.defaultPrevented || event.isComposing || document.querySelector('dialog[open]')) return;
+    if (canSearch && event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey
+      && event.key.toLowerCase() === 'f') {
+      event.preventDefault();
+      openTranscriptSearch();
+    } else if (searchOpen && event.key === 'Escape') {
+      event.preventDefault();
+      closeTranscriptSearch();
+    }
+  });
+
+  useEffect(() => {
+    window.addEventListener('keydown', onSearchShortcut);
+    return () => window.removeEventListener('keydown', onSearchShortcut);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (searchOpen) searchInput.current?.focus({ preventScroll: true });
+  }, [searchOpen]);
+
+  useLayoutEffect(() => {
+    if (activeMatch === undefined) return;
+    content.current?.querySelector(`[data-transcript-match="${activeMatch}"]`)
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [activeMatch, searchQuery]);
 
   useLayoutEffect(() => {
     if (editingTranscript) {
@@ -597,10 +665,10 @@ function MeetingDetail({
   }, [editingTranscript]);
 
   useEffect(() => {
-    if (playing && activeSegmentId != null && !speakerSelection && !editingTranscript) {
+    if (playing && activeSegmentId != null && !speakerSelection && !editingTranscript && !searchOpen) {
       content.current?.querySelector('button[aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
     }
-  }, [activeSegmentId, editingTranscript, playing, speakerSelection]);
+  }, [activeSegmentId, editingTranscript, playing, speakerSelection, searchOpen]);
 
   useEffect(() => {
     if (recording) audio.current?.pause();
@@ -608,8 +676,8 @@ function MeetingDetail({
 
   useEffect(() => {
     const viewport = content.current;
-    if (live && viewport && followPreview.current) viewport.scrollTop = viewport.scrollHeight;
-  }, [live, meeting.segments.length]);
+    if (live && viewport && followPreview.current && !searchOpen) viewport.scrollTop = viewport.scrollHeight;
+  }, [live, meeting.segments.length, searchOpen]);
 
   function seek(next: number, play = false) {
     const media = audio.current;
@@ -726,6 +794,12 @@ function MeetingDetail({
                 }}>취소</button>
               </div>
             ) : <>
+              <button type="button" ref={searchTrigger} className="detail-icon-button transcript-find-trigger" aria-label="전사문 검색"
+                title="전사문 검색 (⌘F)" aria-keyshortcuts="Meta+F" aria-expanded={searchOpen}
+                aria-controls={searchOpen ? searchId : undefined} disabled={!canSearch}
+                onClick={searchOpen ? closeTranscriptSearch : openTranscriptSearch}>
+                <Icon name="search" />
+              </button>
               <button type="button" ref={noteTrigger} className="detail-icon-button meeting-note-trigger"
                 aria-label={hasNote ? '저장된 메모 열기' : '메모 추가'} title={hasNote ? '저장된 메모 열기' : '메모 추가'}
                 aria-expanded={noteOpen} aria-controls={noteOpen ? 'meeting-note' : undefined}
@@ -752,6 +826,7 @@ function MeetingDetail({
                 aria-label={canEditTranscript ? '전사문 편집' : '회의 제목 편집'}
                 title={canEditTranscript ? '제목과 전사문 편집' : '회의 제목 편집'}
                 onClick={() => void afterSavingNote(() => {
+                  setSearch(null);
                   closeSpeakerCount(false);
                   keepTranscriptPosition();
                   audio.current?.pause();
@@ -764,6 +839,25 @@ function MeetingDetail({
           {!editingTranscript && noteOpen && <MeetingNote value={noteDraft} error={noteError} saving={savingNote}
             onChange={onEditNote} onClose={closeNote} onDismiss={() => void afterSavingNote()} />}
         </div>
+        {searchOpen && <div id={searchId} className="transcript-find" role="search" aria-label="전사문 내 검색">
+          <input type="text" ref={searchInput} aria-label="전사문 검색어" placeholder="전사문 검색"
+            value={search.query}
+            onChange={(event) => setSearch({ query: event.target.value, index: 0 })}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              stepSearch(event.shiftKey ? -1 : 1);
+            }} />
+          <span role="status" className="transcript-find-count">
+            {searchQuery.trim() ? (activeMatch === undefined ? '결과 없음' : `${activeMatch + 1} / ${searchMatches.count}`) : ''}
+          </span>
+          <button type="button" className="transcript-find-previous" aria-label="이전 검색 결과" title="이전 결과 (Shift+Enter)"
+            disabled={!searchMatches.count} onClick={() => stepSearch(-1)}><Icon name="chevron" /></button>
+          <button type="button" aria-label="다음 검색 결과" title="다음 결과 (Enter)"
+            disabled={!searchMatches.count} onClick={() => stepSearch(1)}><Icon name="chevron" /></button>
+          <button type="button" aria-label="전사문 검색 닫기" title="검색 닫기 (Esc)"
+            onClick={closeTranscriptSearch}><Icon name="close" /></button>
+        </div>}
         {emptyTitle && <p id={titleErrorId} className="field-error" role="alert">회의 제목을 입력해 주세요.</p>}
       </div>
       {editingTranscript && transcriptError && <p className="error-banner" role="alert">{transcriptError}</p>}
@@ -789,7 +883,8 @@ function MeetingDetail({
                   <p className="live-paragraph" key={paragraph[0].id}>
                     <time dateTime={`PT${Math.floor(paragraph[0].start)}S`}>{clock(paragraph[0].start)}</time>
                     <span>{paragraph.map((segment, index) => (
-                      <span key={segment.id}>{index > 0 && ' '}{segment.text}</span>
+                      <span key={segment.id}>{index > 0 && ' '}<TranscriptHighlight text={segment.text}
+                        matches={searchMatches.bySegment.get(segment.id)} active={activeMatch} /></span>
                     ))}</span>
                   </p>
                 ))}
@@ -804,6 +899,7 @@ function MeetingDetail({
               const speakerName = speaker != null ? speakers[speaker] : undefined;
               return <TranscriptTurn key={first.id} time={clock(first.start)} turn={turn}
                 speakerName={speakerName}
+                searchMatches={searchMatches.bySegment} activeMatch={activeMatch}
                 continuation={speaker != null && turns[index - 1]?.speaker === speaker}
                 activeSegmentId={activeSegmentId} onPlay={(start) => seek(start, true)}
                 editor={canEditTranscript && transcriptDraft ? {

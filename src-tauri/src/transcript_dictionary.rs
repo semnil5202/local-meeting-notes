@@ -6,7 +6,6 @@ use std::ops::Range;
 #[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Dictionary {
-    pub max_distance: u8,
     pub rules: Vec<Rule>,
 }
 
@@ -18,9 +17,6 @@ pub struct Rule {
 
 impl Dictionary {
     pub fn normalize(mut self) -> Result<Self> {
-        if self.max_distance > 9 {
-            return Err("글자 차이는 1부터 9까지 입력해 주세요.".into());
-        }
         for rule in &mut self.rules {
             rule.replacement = rule.replacement.trim().to_owned();
             if rule.replacement.is_empty() {
@@ -54,30 +50,19 @@ impl Dictionary {
     }
 }
 
-#[derive(Default)]
-struct Matches<'a> {
-    exact: HashMap<String, Option<&'a str>>,
-    fuzzy: Vec<(Vec<char>, Option<&'a str>)>,
-}
-
 pub struct Corrector<'a> {
-    by_words: BTreeMap<usize, Matches<'a>>,
-    replacements: HashSet<String>,
-    max_distance: usize,
+    by_words: BTreeMap<usize, HashMap<String, Option<&'a str>>>,
 }
 
 impl<'a> Corrector<'a> {
     pub fn new(dictionary: &'a Dictionary) -> Self {
-        let mut by_words = BTreeMap::<usize, Matches>::new();
-        let mut replacements = HashSet::new();
+        let mut by_words = BTreeMap::<usize, HashMap<String, Option<&'a str>>>::new();
         for rule in &dictionary.rules {
-            replacements.insert(match_key(&rule.replacement));
             for alias in &rule.aliases {
                 let key = match_key(alias);
                 let matches = by_words.entry(words(&key).len()).or_default();
                 let replacement = rule.replacement.as_str();
                 matches
-                    .exact
                     .entry(key)
                     .and_modify(|existing| {
                         if *existing != Some(replacement) {
@@ -87,20 +72,7 @@ impl<'a> Corrector<'a> {
                     .or_insert(Some(replacement));
             }
         }
-        if dictionary.max_distance > 0 {
-            for matches in by_words.values_mut() {
-                matches.fuzzy = matches
-                    .exact
-                    .iter()
-                    .map(|(alias, &replacement)| (alias.chars().collect(), replacement))
-                    .collect();
-            }
-        }
-        Self {
-            by_words,
-            replacements,
-            max_distance: usize::from(dictionary.max_distance),
-        }
+        Self { by_words }
     }
 
     pub fn correct(&self, text: &str) -> Option<String> {
@@ -112,13 +84,15 @@ impl<'a> Corrector<'a> {
         let mut copied = 0;
         let mut index = 0;
         while index < words.len() {
-            if let Some((end, replacement)) = self.find(text, &words, index) {
+            if let Some((end, replacement, particle)) = self.find(text, &words, index) {
                 let start = words[index].start;
                 let stop = words[end - 1].end;
-                if let Some(replacement) = replacement.filter(|value| *value != &text[start..stop])
+                if let Some(replacement) =
+                    replacement.filter(|value| *value != &text[start..stop - particle.len()])
                 {
                     output.push_str(&text[copied..start]);
                     output.push_str(replacement);
+                    output.push_str(particle);
                     copied = stop;
                 }
                 index = end;
@@ -133,56 +107,92 @@ impl<'a> Corrector<'a> {
         Some(output)
     }
 
-    fn find(
+    fn find<'text>(
         &self,
-        text: &str,
+        text: &'text str,
         words: &[Range<usize>],
         index: usize,
-    ) -> Option<(usize, Option<&'a str>)> {
-        let mut best = None;
-        let mut best_distance = self.max_distance;
-        let mut already_correct = None;
+    ) -> Option<(usize, Option<&'a str>, &'text str)> {
+        let mut with_particle = None;
         for (&count, matches) in self.by_words.range(..=words.len() - index).rev() {
             let end = index + count;
             let candidate = &text[words[index].start..words[end - 1].end];
             let key = match_key(candidate);
-            if let Some(&replacement) = matches.exact.get(&key) {
-                return Some((end, replacement));
+            if let Some(&replacement) = matches.get(&key) {
+                return Some((end, replacement, ""));
             }
-            if self.max_distance == 0
-                || !has_minimum_length(candidate)
-                || words[index..end].windows(2).any(|pair| {
-                    !text[pair[0].end..pair[1].start]
-                        .chars()
-                        .all(char::is_whitespace)
-                })
-            {
-                continue;
-            }
-            if self.replacements.contains(&key) {
-                already_correct.get_or_insert((end, None));
-                continue;
-            }
-            let chars: Vec<_> = key.chars().collect();
-            for (alias, replacement) in &matches.fuzzy {
-                let Some(distance) = distance_within(&chars, alias, best_distance) else {
-                    continue;
-                };
-                match best {
-                    Some((best_end, previous)) if distance == best_distance => {
-                        if previous != *replacement {
-                            best = Some((best_end, None));
-                        }
+            if with_particle.is_none() {
+                let last_word = &text[words[end - 1].clone()];
+                // Try the longest registered stem first when suffixes overlap.
+                with_particle = last_word.char_indices().rev().find_map(|(offset, _)| {
+                    if offset == 0 || !is_particle(&last_word[offset..]) {
+                        return None;
                     }
-                    _ => {
-                        best_distance = distance;
-                        best = Some((end, *replacement));
-                    }
-                }
+                    let stem = match_key(&candidate[..candidate.len() - last_word.len() + offset]);
+                    let particle = &last_word[offset..];
+                    matches.get(&stem).map(|&value| (end, value, particle))
+                });
             }
         }
-        already_correct.or(best)
+        with_particle
     }
+}
+
+fn is_particle(text: &str) -> bool {
+    matches!(
+        text,
+        "은" | "는"
+            | "이"
+            | "가"
+            | "께서"
+            | "을"
+            | "를"
+            | "의"
+            | "에"
+            | "에서"
+            | "에게"
+            | "한테"
+            | "께"
+            | "로"
+            | "으로"
+            | "부터"
+            | "까지"
+            | "에서부터"
+            | "에게서"
+            | "한테서"
+            | "와"
+            | "과"
+            | "랑"
+            | "이랑"
+            | "하고"
+            | "도"
+            | "만"
+            | "보다"
+            | "처럼"
+            | "만큼"
+            | "마다"
+            | "조차"
+            | "마저"
+            | "밖에"
+            | "뿐"
+            | "이나"
+            | "나"
+            | "이라도"
+            | "라도"
+            | "에는"
+            | "에도"
+            | "에서는"
+            | "에서도"
+            | "에서만"
+            | "로는"
+            | "으로는"
+            | "로도"
+            | "으로도"
+            | "에게는"
+            | "한테는"
+            | "까지는"
+            | "까지도"
+    )
 }
 
 fn match_key(text: &str) -> String {
@@ -215,28 +225,6 @@ fn words(text: &str) -> Vec<Range<usize>> {
     ranges
 }
 
-fn distance_within(left: &[char], right: &[char], limit: usize) -> Option<usize> {
-    if left.len().abs_diff(right.len()) > limit {
-        return None;
-    }
-    let mut previous: Vec<_> = (0..=right.len()).collect();
-    let mut row = vec![0; previous.len()];
-    for (i, &a) in left.iter().enumerate() {
-        row[0] = i + 1;
-        for (j, &b) in right.iter().enumerate() {
-            row[j + 1] = (row[j] + 1)
-                .min(previous[j + 1] + 1)
-                .min(previous[j] + usize::from(a != b));
-        }
-        if row.iter().all(|&distance| distance > limit) {
-            return None;
-        }
-        std::mem::swap(&mut previous, &mut row);
-    }
-    let distance = previous[right.len()];
-    (distance <= limit).then_some(distance)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,7 +239,6 @@ mod tests {
     #[test]
     fn exact_aliases_use_separate_whole_matches() -> Result<()> {
         let dictionary = Dictionary {
-            max_distance: 0,
             rules: vec![
                 rule(&[" 캐노리콜 ", "캐리콜", "캐리콜"], " canonical "),
                 rule(&["ge", "지에", "지에 데이터"], "GA"),
@@ -271,39 +258,47 @@ mod tests {
     }
 
     #[test]
-    fn fuzzy_matches_use_the_closest_unambiguous_rule() {
+    fn old_dictionary_settings_keep_rules_without_fuzzy_matching() -> Result<()> {
+        let dictionary: Dictionary = serde_json::from_str(
+            r#"{"maxDistance":1,"rules":[{"aliases":["캐노리콜"],"replacement":"canonical"}]}"#,
+        )?;
+        let corrector = Corrector::new(&dictionary);
+        assert_eq!(corrector.correct("캐노리콜").as_deref(), Some("canonical"));
+        assert!(corrector.correct("캐로리콜").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn registered_terms_keep_particles() {
         let dictionary = Dictionary {
-            max_distance: 1,
             rules: vec![
-                rule(&["캐노리콜", "캐리콜"], "canonical"),
-                rule(&["캐노리콘"], "다른 표기"),
-                rule(&["지에"], "GA"),
-                rule(&["신규 문서"], "새 문서"),
+                rule(&["데이제이스"], "Day.js"),
+                rule(&["데이제이스랑"], "명시적 교정"),
+                rule(&["클라우드 플론트"], "CloudFront"),
             ],
         };
         let corrector = Corrector::new(&dictionary);
-        assert_eq!(corrector.correct("캐로리콜").as_deref(), Some("canonical"));
-        assert_eq!(corrector.correct("캐노리콘").as_deref(), Some("다른 표기"));
-        assert!(corrector.correct("캐노리컬 지 GA 신규, 문서").is_none());
-        assert_eq!(corrector.correct("신규 문자").as_deref(), Some("새 문서"));
+        assert_eq!(
+            corrector
+                .correct("데이제이스랑, 데이제이스에서는, 클라우드 플론트로도.")
+                .as_deref(),
+            Some("명시적 교정, Day.js에서는, CloudFront로도.")
+        );
+        assert_eq!(
+            corrector.correct("데이제이스이랑").as_deref(),
+            Some("Day.js이랑")
+        );
+        assert!(corrector.correct("데이제이스워크").is_none());
     }
 
     #[test]
     fn invalid_inputs_and_conflicting_exact_aliases_are_safe() {
         assert!(Dictionary {
-            max_distance: 0,
             rules: vec![rule(&["지"], "GA")],
         }
         .normalize()
         .is_err());
-        assert!(Dictionary {
-            max_distance: 10,
-            rules: Vec::new()
-        }
-        .normalize()
-        .is_err());
         let dictionary = Dictionary {
-            max_distance: 9,
             rules: vec![rule(&["지에"], "GA"), rule(&["지에"], "다른 표기")],
         };
         assert!(Corrector::new(&dictionary)

@@ -67,7 +67,7 @@ impl Processing {
 }
 
 enum ProcessingJob {
-    Transcript(Meeting, Models, recording::Preview),
+    Transcript(Meeting, Models),
     Speakers(Meeting, SpeakerModels),
 }
 
@@ -220,16 +220,8 @@ fn deleting_one_meeting_only_cancels_its_active_and_queued_work() -> Result<()> 
     let models = || Models {
         whisper: PathBuf::new(),
     };
-    processing.queues[0].enqueue(ProcessingJob::Transcript(
-        target.clone(),
-        models(),
-        Default::default(),
-    ));
-    processing.queues[0].enqueue(ProcessingJob::Transcript(
-        other.clone(),
-        models(),
-        Default::default(),
-    ));
+    processing.queues[0].enqueue(ProcessingJob::Transcript(target.clone(), models()));
+    processing.queues[0].enqueue(ProcessingJob::Transcript(other.clone(), models()));
     assert!(store.begin_transcription(&target.id)?);
     processing.begin_deletion(&target.id)?;
     assert!(processing.begin_deletion(&target.id).is_err());
@@ -264,7 +256,7 @@ fn add_audio(app: &AppHandle, path: &std::path::Path) -> Result<Meeting> {
     };
     let meeting = state.store.import_audio(path, status)?;
     if let Some(models) = models {
-        process(app.clone(), meeting.clone(), models, Default::default());
+        process(app.clone(), meeting.clone(), models);
     }
     Ok(meeting)
 }
@@ -329,10 +321,9 @@ async fn start_recording(app: AppHandle, title: String) -> std::result::Result<M
                             progress: None,
                         },
                     ) {
-                        Ok(part) => {
+                        Ok(segments) => {
                             if let Ok(mut transcript) = preview.lock() {
-                                transcript.model = Some(models.whisper.clone());
-                                transcript.parts.push(part);
+                                transcript.extend(segments);
                             }
                         }
                         Err(error) if !preview_cancelled.load(Ordering::Acquire) => {
@@ -376,14 +367,14 @@ async fn stop_recording(app: AppHandle) -> std::result::Result<Meeting, String> 
                 }
             }
         }
-        if let Ok((meeting, preview)) = &result {
+        if let Ok(meeting) = &result {
             if let Some(models) = models {
-                process(app.clone(), meeting.clone(), models, preview.clone());
+                process(app.clone(), meeting.clone(), models);
             }
         }
         set_recording_priority(&app, false);
         drop(recorder);
-        result.map(|(meeting, _)| meeting)
+        result
     })
     .await
 }
@@ -513,7 +504,7 @@ async fn start_processing(app: AppHandle, id: String) -> std::result::Result<(),
             return Err("실행 엔진을 준비해 주세요.".into());
         }
         if let Some(meeting) = state.store.queue(&id)? {
-            process(app.clone(), meeting, models, Default::default());
+            process(app.clone(), meeting, models);
         }
         Ok(())
     })
@@ -580,8 +571,8 @@ async fn set_transcript_dictionary(
     .await
 }
 
-fn process(app: AppHandle, meeting: Meeting, models: Models, preview: recording::Preview) {
-    enqueue_job(&app, ProcessingJob::Transcript(meeting, models, preview));
+fn process(app: AppHandle, meeting: Meeting, models: Models) {
+    enqueue_job(&app, ProcessingJob::Transcript(meeting, models));
 }
 
 fn process_speakers(app: AppHandle, meeting: Meeting, models: SpeakerModels) {
@@ -648,8 +639,8 @@ fn run_processing_queue(app: AppHandle, stage: ProcessingStage) {
                 progress: Some(&report),
             };
             match job {
-                ProcessingJob::Transcript(meeting, models, preview) => {
-                    run_transcript_job(&app, &state, meeting, models, preview, control);
+                ProcessingJob::Transcript(meeting, models) => {
+                    run_transcript_job(&app, &state, meeting, models, control);
                 }
                 ProcessingJob::Speakers(meeting, models) => {
                     if let Err(error) = run_speaker_job(&app, &state, &meeting.id, &models, control)
@@ -703,7 +694,6 @@ fn run_transcript_job(
     state: &Workspace,
     meeting: Meeting,
     models: Models,
-    preview: recording::Preview,
     control: JobControl<'_>,
 ) {
     let speaker_models = if pipeline::engine(app, diarization::ENGINE).is_some() {
@@ -724,10 +714,6 @@ fn run_transcript_job(
             &meeting,
             &models,
             speaker_models.is_some(),
-            preview
-                .lock()
-                .map(|mut transcript| std::mem::take(&mut *transcript))
-                .unwrap_or_default(),
             control,
         ),
         Err(_) => Err(INTERRUPTED.into()),

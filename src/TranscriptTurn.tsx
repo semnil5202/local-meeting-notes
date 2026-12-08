@@ -2,6 +2,7 @@ import { Fragment, useId } from 'react';
 import Icon from './Icon';
 import { SpeakerAvatar } from './SpeakerChangeDialog';
 import { formatTranscriptTurn, isFillerOnly, joinTranscriptText } from './transcriptText';
+import { TranscriptHighlight, type MatchPart } from './transcriptSearch';
 
 export type Segment = { id: number; start: number; end: number; text: string };
 export type DisplaySegment = Segment & { displayText: string };
@@ -51,7 +52,7 @@ export function groupTranscript(
 }
 
 export default function TranscriptTurn({
-  time, turn, speakerName, continuation, activeSegmentId, onPlay, onSpeaker, editor,
+  time, turn, speakerName, continuation, activeSegmentId, onPlay, onSpeaker, editor, searchMatches, activeMatch,
 }: {
   time: string;
   turn: DisplayTurn;
@@ -61,6 +62,8 @@ export default function TranscriptTurn({
   onPlay: (start: number) => void;
   onSpeaker?: (anchor: HTMLElement) => void;
   editor?: { text?: string; onChange: (text: string) => void; saving: boolean };
+  searchMatches: ReadonlyMap<number, MatchPart[]>;
+  activeMatch?: number;
 }) {
   const { startSegment, segments, speaker } = turn;
   const text = editor?.text ?? joinTranscriptText(segments);
@@ -101,7 +104,8 @@ export default function TranscriptTurn({
               {index > 0 && ' '}
               <button type="button" data-segment-id={segment.id}
                 aria-current={segment.id === activeSegmentId ? 'true' : undefined}
-                onClick={() => onPlay(segment.start)}><span>{segment.displayText}</span></button>
+                onClick={() => onPlay(segment.start)}><span><TranscriptHighlight text={segment.displayText}
+                  matches={searchMatches.get(segment.id)} active={activeMatch} /></span></button>
             </Fragment>
           ))}
         </p>}
