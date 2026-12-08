@@ -1,6 +1,8 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Icon from './Icon';
+import ChoiceControl from './ChoiceControl';
+import TranscriptDictionarySettings from './TranscriptDictionarySettings';
 
 const colors = [
   { value: 'red', label: '빨강' },
@@ -105,8 +107,8 @@ export default function SettingsPage({ accent, selectColor, prompt, defaultPromp
       </header>
       {(menuBarVisible !== null || menuBarError) && <section className="settings-section">
         <h2>메뉴 막대</h2>
-        {menuBarVisible !== null && <label className="settings-checkbox">
-          <input type="checkbox" checked={menuBarVisible} disabled={menuBarSaving}
+        {menuBarVisible !== null && <label className="settings-choice">
+          <ChoiceControl type="checkbox" checked={menuBarVisible} disabled={menuBarSaving}
             onChange={(event) => void changeMenuBarVisibility(event.target.checked)} />
           메뉴 막대에 표시
         </label>}
@@ -144,13 +146,14 @@ export default function SettingsPage({ accent, selectColor, prompt, defaultPromp
         <textarea id="summary-prompt" value={draft} rows={10} required aria-describedby="summary-prompt-help"
           onChange={(event) => { setDraft(event.target.value); setFeedback(''); setError(''); }} />
         <div className="settings-form-actions">
+          <button className="button button-primary" type="submit" disabled={!cleaned || cleaned === prompt}>프롬프트 저장</button>
           <button className="button button-outline" type="button" disabled={draft === defaultPrompt}
             onClick={() => { setDraft(defaultPrompt); setFeedback(''); setError(''); }}>기본 문구로 되돌리기</button>
-          <button className="button button-primary" type="submit" disabled={!cleaned || cleaned === prompt}>프롬프트 저장</button>
         </div>
         {error && <p role="alert" className="media-error">{error}</p>}
         {feedback && <p role="status">{feedback}</p>}
       </form>
+      <TranscriptDictionarySettings />
       {speakerSetup && <section className="settings-section">
         <h2>참여자 분리 모델</h2>
         {!speakerSetup.engineReady && <p>참여자 분리 실행 엔진을 준비해 주세요.</p>}

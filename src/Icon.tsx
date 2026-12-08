@@ -3,7 +3,7 @@ const paths = {
   waveform: 'M4 10v4 M8 7v10 M12 4v16 M16 7v10 M20 10v4',
   search: 'M15.5 15.5 20 20 M17 11a6 6 0 1 1-12 0 6 6 0 0 1 12 0Z',
   import: 'M12 4v11 M8.5 11.5 12 15l3.5-3.5 M5 15v3a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3',
-  microphone: 'M9 6.5a3 3 0 0 1 6 0v5a3 3 0 1 1-6 0Z M6 11.5a6 6 0 0 0 12 0 M12 17.5V21',
+  microphone: 'M6 11.5a6 6 0 0 0 12 0 M12 17.5V21',
   play: 'm9 5 10 7-10 7Z',
   pause: 'M9 6v12 M15 6v12',
   stop: 'M7 7h10v10H7z',
@@ -17,17 +17,18 @@ const paths = {
   pencil: 'm14.5 5.5 4 4 M4 20l1-4L16.5 4.5a2.83 2.83 0 0 1 4 4L9 20z',
   person: 'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM5 20v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1',
   note: 'M13 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v8l-7 8v-5a3 3 0 0 1 3-3h4 M8 8h8 M8 12h4',
-  pin: 'M9 5h6l-1 4 3 4H7l3-4-1-4Z M12 13v5',
+  pin: 'M9 5.5h6l2 7.5H7l2-7.5Z M12 13v6',
   retry: 'M20 10a8 8 0 1 0-.8 6 M20 5v5h-5',
   resize: 'M4 6 18 20 M4 11 13 20',
-  trash: 'M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13 M10 10v7 M14 10v7',
+  trash: 'M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13',
 } as const;
 
 export default function Icon({ name }: { name: keyof typeof paths }) {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false"
       fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-      <path d={paths[name]} fill={name === 'play' ? 'currentColor' : undefined} />
+      <path d={paths[name]} fill={name === 'play' || name === 'stop' ? 'currentColor' : undefined} />
+      {name === 'microphone' && <path d="M9 6.5a3 3 0 0 1 6 0v5a3 3 0 1 1-6 0Z" fill="currentColor" />}
     </svg>
   );
 }

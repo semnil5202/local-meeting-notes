@@ -1,4 +1,4 @@
-use crate::{Result, INTERRUPTED};
+use crate::{transcript_dictionary::Dictionary, Result, INTERRUPTED};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -307,6 +307,31 @@ impl Store {
             [if visible { "1" } else { "0" }],
         )?;
         Ok(())
+    }
+
+    pub fn transcript_dictionary(&self) -> Result<Dictionary> {
+        let value: Option<String> = self
+            .connect()?
+            .query_row(
+                "SELECT value FROM settings WHERE key='transcript_dictionary'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match value {
+            Some(value) => Ok(serde_json::from_str(&value)?),
+            None => Ok(Dictionary::default()),
+        }
+    }
+
+    pub fn set_transcript_dictionary(&self, dictionary: Dictionary) -> Result<Dictionary> {
+        let dictionary = dictionary.normalize()?;
+        self.connect()?.execute(
+            "INSERT INTO settings(key,value) VALUES('transcript_dictionary',?1)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [serde_json::to_string(&dictionary)?],
+        )?;
+        Ok(dictionary)
     }
 
     pub fn list(&self) -> Result<Vec<Meeting>> {

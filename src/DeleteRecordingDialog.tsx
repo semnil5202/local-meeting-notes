@@ -8,7 +8,11 @@ export default function DeleteRecordingDialog({ title, error, deleting, onCancel
   onDelete: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  useLayoutEffect(() => { dialog.current?.showModal(); }, []);
+  const deleteButton = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    dialog.current?.showModal();
+    deleteButton.current?.focus({ preventScroll: true });
+  }, []);
 
   return (
     <dialog ref={dialog} className="delete-dialog" aria-labelledby="delete-title"
@@ -18,11 +22,11 @@ export default function DeleteRecordingDialog({ title, error, deleting, onCancel
       <p id="delete-description"><strong>{title}</strong>의 음성 파일과 전사문을 삭제합니다. 진행 중인 작업은 먼저 중단합니다. 삭제 후 복구할 수 없습니다.</p>
       {error && <p className="media-error" role="alert">{error}</p>}
       <div className="delete-actions">
-        <button type="button" className="button button-outline" disabled={deleting}
-          onClick={() => dialog.current?.close()}>취소</button>
-        <button type="button" className="button button-danger" disabled={deleting} onClick={onDelete}>
+        <button ref={deleteButton} type="button" className="button button-danger" disabled={deleting} onClick={onDelete}>
           {deleting ? '삭제 중…' : '삭제'}
         </button>
+        <button type="button" className="button button-outline" disabled={deleting}
+          onClick={() => dialog.current?.close()}>취소</button>
       </div>
     </dialog>
   );

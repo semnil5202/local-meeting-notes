@@ -9,6 +9,7 @@ mod pipeline;
 mod processing_queue;
 mod recording;
 mod store;
+mod transcript_dictionary;
 
 use pipeline::JobControl;
 use processing_queue::ProcessingQueue;
@@ -559,6 +560,26 @@ async fn background<T: Send + 'static>(
         .map_err(|error| error.to_string())
 }
 
+#[tauri::command]
+async fn get_transcript_dictionary(
+    app: AppHandle,
+) -> std::result::Result<transcript_dictionary::Dictionary, String> {
+    background(move || app.state::<Workspace>().store.transcript_dictionary()).await
+}
+
+#[tauri::command]
+async fn set_transcript_dictionary(
+    app: AppHandle,
+    dictionary: transcript_dictionary::Dictionary,
+) -> std::result::Result<transcript_dictionary::Dictionary, String> {
+    background(move || {
+        app.state::<Workspace>()
+            .store
+            .set_transcript_dictionary(dictionary)
+    })
+    .await
+}
+
 fn process(app: AppHandle, meeting: Meeting, models: Models, preview: recording::Preview) {
     enqueue_job(&app, ProcessingJob::Transcript(meeting, models, preview));
 }
@@ -816,6 +837,8 @@ fn main() {
             overview,
             set_dock_icon,
             menu_bar_visibility,
+            get_transcript_dictionary,
+            set_transcript_dictionary,
             install_model_pack,
             import_audio,
             delete_meeting,

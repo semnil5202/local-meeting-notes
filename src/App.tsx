@@ -715,29 +715,7 @@ function MeetingDetail({
               </>
             ) : <h1>{meeting.title}</h1>}
           </div>
-          <div className="detail-title-actions" data-editable={(canEditTranscript || editingTranscript) || undefined}>
-            {!editingTranscript && <button type="button" ref={noteTrigger} className="detail-icon-button meeting-note-trigger"
-              aria-label={hasNote ? '저장된 메모 열기' : '메모 추가'} title={hasNote ? '저장된 메모 열기' : '메모 추가'}
-              aria-expanded={noteOpen} aria-controls={noteOpen ? 'meeting-note' : undefined}
-              disabled={!noteOpen && !canOpenNote}
-              onClick={noteOpen ? undefined : (event) => {
-                event.stopPropagation();
-                onOpenNote();
-              }}>
-              <Icon name="note" />
-              {hasNote && <span className="meeting-note-dot" aria-hidden="true" />}
-            </button>}
-            <div className="speaker-count-anchor">
-              <button type="button" ref={speakerCountTrigger} className="detail-icon-button" aria-label="참여자 수"
-                title={meeting.speakerCount == null ? '참여자 수 · 자동 감지' : `참여자 수 · ${meeting.speakerCount}명`}
-                aria-haspopup="dialog" aria-expanded={speakerCountOpen}
-                aria-controls={speakerCountOpen ? 'speaker-count-dropdown' : undefined}
-                onClick={() => speakerCountOpen ? closeSpeakerCount() : void afterSavingNote(() => setSpeakerCountOpen(true))}>
-                <Icon name="person" />
-              </button>
-              {speakerCountOpen && <SpeakerCountDropdown count={meeting.speakerCount ?? null} onClose={closeSpeakerCount}
-                hasManualChanges={hasManualSpeakerChanges} onSave={onSaveSpeakerCount} />}
-            </div>
+          <div className="detail-title-actions" data-editable={(canEditTranscript && !editingTranscript) || undefined}>
             {editingTranscript ? (
               <div className="transcript-edit-actions" role="group" aria-label="전사문 편집">
                 <button type="button" className="button button-primary" onClick={() => void saveEditedTranscript()}
@@ -747,18 +725,41 @@ function MeetingDetail({
                   leaveTranscriptEdit();
                 }}>취소</button>
               </div>
-            ) : (
+            ) : <>
+              <button type="button" ref={noteTrigger} className="detail-icon-button meeting-note-trigger"
+                aria-label={hasNote ? '저장된 메모 열기' : '메모 추가'} title={hasNote ? '저장된 메모 열기' : '메모 추가'}
+                aria-expanded={noteOpen} aria-controls={noteOpen ? 'meeting-note' : undefined}
+                disabled={!noteOpen && !canOpenNote}
+                onClick={noteOpen ? undefined : (event) => {
+                  event.stopPropagation();
+                  onOpenNote();
+                }}>
+                <Icon name="note" />
+                {hasNote && <span className="meeting-note-dot" aria-hidden="true" />}
+              </button>
+              <div className="speaker-count-anchor">
+                <button type="button" ref={speakerCountTrigger} className="detail-icon-button" aria-label="참여자 수"
+                  title={meeting.speakerCount == null ? '참여자 수 · 자동 감지' : `참여자 수 · ${meeting.speakerCount}명`}
+                  aria-haspopup="dialog" aria-expanded={speakerCountOpen}
+                  aria-controls={speakerCountOpen ? 'speaker-count-dropdown' : undefined}
+                  onClick={() => speakerCountOpen ? closeSpeakerCount() : void afterSavingNote(() => setSpeakerCountOpen(true))}>
+                  <Icon name="person" />
+                </button>
+                {speakerCountOpen && <SpeakerCountDropdown count={meeting.speakerCount ?? null} onClose={closeSpeakerCount}
+                  hasManualChanges={hasManualSpeakerChanges} onSave={onSaveSpeakerCount} />}
+              </div>
               <button type="button" className="detail-icon-button"
                 aria-label={canEditTranscript ? '전사문 편집' : '회의 제목 편집'}
                 title={canEditTranscript ? '제목과 전사문 편집' : '회의 제목 편집'}
                 onClick={() => void afterSavingNote(() => {
+                  closeSpeakerCount(false);
                   keepTranscriptPosition();
                   audio.current?.pause();
                   onEditTranscript();
                 })}>
                 <Icon name="pencil" />
               </button>
-            )}
+            </>}
           </div>
           {!editingTranscript && noteOpen && <MeetingNote value={noteDraft} error={noteError} saving={savingNote}
             onChange={onEditNote} onClose={closeNote} onDismiss={() => void afterSavingNote()} />}

@@ -206,7 +206,7 @@ fn process(
             control,
         )?,
     };
-    let segments = retry_suspicious_transcript(segments, duration, |start, end| {
+    let mut segments = retry_suspicious_transcript(segments, duration, |start, end| {
         control.check()?;
         let first = (start * rate).round() as u32;
         let last = (end * rate).round() as u32;
@@ -225,6 +225,14 @@ fn process(
             },
         )
     });
+    let dictionary = store.transcript_dictionary()?;
+    let corrector = crate::transcript_dictionary::Corrector::new(&dictionary);
+    for segment in &mut segments {
+        control.check()?;
+        if let Some(corrected) = corrector.correct(&segment.text) {
+            segment.text = corrected;
+        }
+    }
     control.check()?;
     store.save_transcript(&meeting.id, &segments, duration, auto_separate)
 }
@@ -1354,11 +1362,19 @@ mod tests {
         );
 
         let meeting = store.import_audio(&audio, "queued")?;
+        use crate::transcript_dictionary::{Dictionary, Rule};
+        store.set_transcript_dictionary(Dictionary {
+            max_distance: 1,
+            rules: vec![Rule {
+                aliases: vec!["재사용 검증".into(), "재사용 확인".into()],
+                replacement: "사전 검증".into(),
+            }],
+        })?;
         let cached = Segment {
             id: 99,
             start: 0.5,
             end: 1.0,
-            text: "재사용 검증".into(),
+            text: "재사용 검정".into(),
         };
         process(
             |name| ENGINES.contains(&name).then(|| engines.join(name)),
@@ -1382,8 +1398,10 @@ mod tests {
             .find(|item| item.id == meeting.id)
             .unwrap();
         assert_eq!(result.status, "ready");
-        assert_eq!(result.segments[0].text, "재사용 검증");
+        assert_eq!(result.segments[0].text, "사전 검증");
         assert_eq!(result.segments[0].id, 1);
+        assert_eq!(result.segments[0].start, 0.5);
+        assert_eq!(result.segments[0].end, 1.0);
         assert!(result
             .segments
             .iter()

@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import Icon from './Icon';
+import ChoiceControl from './ChoiceControl';
 
 type SpeakerScope = 'turn' | 'following' | 'all';
 type SpeakerTarget = { kind: 'existing'; id: number } | { kind: 'new'; name: string };
@@ -211,7 +212,7 @@ export default function SpeakerChangeDialog({ selection, speakers, onChange, onR
         <fieldset className="speaker-scopes" disabled={saving || !!editing}>
           <legend>변경 범위</legend>
           {scopes.map(([value, label]) => <label key={value}>
-            <input type="radio" name="speaker-scope" value={value} checked={scope === value} disabled={saving}
+            <ChoiceControl type="radio" name="speaker-scope" value={value} checked={scope === value}
               onChange={() => setScope(value)} />{label}
           </label>)}
           {scope !== 'turn' && selection.source == null && (

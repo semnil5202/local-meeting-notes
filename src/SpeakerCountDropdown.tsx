@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import Icon from './Icon';
+import ChoiceControl from './ChoiceControl';
 
 const maxSpeakerCount = 100;
 const modes = [[false, '자동 감지'], [true, '직접 지정']] as const;
@@ -78,7 +79,7 @@ export default function SpeakerCountDropdown({ count, hasManualChanges, onSave, 
       <legend className="sr-only">참여자 수 설정 방식</legend>
       {modes.map(([isFixed, label]) => (
         <label className="speaker-option speaker-count-mode" key={label} data-active={fixed === isFixed || undefined}>
-          <input type="radio" name={modeName} checked={fixed === isFixed}
+          <ChoiceControl type="radio" name={modeName} checked={fixed === isFixed}
             ref={(count !== null) === isFixed ? initialChoice : undefined}
             onChange={() => { setFixed(isFixed); setConfirming(false); setError(''); }} />
           <span>{label}</span>
